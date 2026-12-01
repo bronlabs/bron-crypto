@@ -34,8 +34,6 @@ with $\lambda = 128$ and $n \ge 2$ the sigma protocol's special soundness. `NewC
 | Sigma protocol | $n$ | $\rho$ | $b$ | $t$ |
 |---|---|---|---|---|
 | `dlog/schnorr` | 2 | 16 | 8 | 13 |
-| `paillier/nthroot` | 2 | 32 | 4 | 9 |
-| `paillier/range` | 2 | 16 | 8 | 13 |
 | any other | $n$ | 16 | $8 + \lceil \log_2(n-1) \rceil$ | $b + 5$ |
 
 Expected prover cost is $\rho$ evaluations of $P_a$ plus $\rho \cdot 2^b$ evaluations of $P_z$ and $H$. Verification costs $\rho$ evaluations of $V$ and $H$.

@@ -214,6 +214,14 @@ func scalarMulNative[E algebra.MonoidElement[E], S constraints.Unsigned](e E, s 
 // using a fixed window size w.
 //
 // It assumes S.Bytes() is big-endian. Bits are extracted in LSB-first order.
+//
+// It is not constant time. The bucket accumulation skips zero windows and
+// indexes the buckets by the windows of each scalar, and the naive path for
+// small n is a windowed scalar multiplication with a table lookup indexed by
+// the scalar nibbles, so the running time and memory access pattern depend on
+// the scalars. Callers that multiply secret scalars, such as provers
+// committing to their witnesses, leak information about them to a local
+// observer that can time the call.
 func MultiScalarMul[E algebra.MonoidElement[E], S algebra.UnsignedNumeric](
 	scalars []S,
 	points []E,

@@ -6,12 +6,13 @@ arbitrary monotone access structure.
 The dealer encrypts every raw MSP share component under its owner's Paillier
 public key. A shareholder's shard retains the encrypted component vector and
 public key of each peer with which it forms a qualified two-party quorum.
-MSP-to-additive conversion and pseudorandom zero-share refresh happen for the
-selected quorum during signing.
+MSP-to-additive conversion happens for the selected quorum during signing.
 
-Unlike the DKG package, this setup does not attach LP or LPDL proofs to the
-encrypted components. It therefore assumes that the dealer honestly generates
-the base shares, Paillier keys, and ciphertexts, and then erases its copies of
+Unlike the DKG package, this setup attaches no proofs to the encrypted
+components: neither the Paillier-key validity proof nor the PDL proofs of the
+DKG, nor a proof of the integer-commitment parameters. It therefore assumes
+that the dealer honestly generates the base shares, Paillier keys,
+integer-commitment parameters and ciphertexts, and then erases its copies of
 all secret material.
 
 Production callers must request Paillier moduli of at least 3072 bits

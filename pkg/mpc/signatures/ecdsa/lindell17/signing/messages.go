@@ -83,12 +83,16 @@ func (m *Round3OutputP2P[P, B, S]) Validate(cosigner *Cosigner[P, B, S], sender 
 	return nil
 }
 
-// Round4OutputP2P carries the secondary cosigner's round 4 output.
+// Round4OutputP2P carries the secondary cosigner's round 4 output: the
+// encrypted partial signature c and the proof that it was formed correctly.
 type Round4OutputP2P[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]] struct {
-	C3 *paillier.Ciphertext `cbor:"c3"`
+	C3    *paillier.Ciphertext  `cbor:"c3"`
+	Proof compiler.NIZKPoKProof `cbor:"proof"`
 }
 
-// Validate checks that C3 belongs to the primary's Paillier ciphertext group.
+// Validate checks that C3 belongs to the primary's Paillier ciphertext group
+// and that the proof is present. The proof is verified in round 5, before
+// C3 is decrypted.
 func (m *Round4OutputP2P[P, B, S]) Validate(cosigner *Cosigner[P, B, S], sender sharing.ID) error {
 	if m == nil {
 		return ErrValidation.WithMessage("missing fields in Round4OutputP2P message")
@@ -102,6 +106,9 @@ func (m *Round4OutputP2P[P, B, S]) Validate(cosigner *Cosigner[P, B, S], sender 
 	secretKey := cosigner.shard.PaillierSecretKey()
 	if secretKey == nil || !secretKey.CiphertextGroup().Contains(m.C3.Value()) {
 		return ErrValidation.WithMessage("C3 does not belong to receiver's Paillier ciphertext group in Round4OutputP2P message")
+	}
+	if len(m.Proof) == 0 {
+		return ErrValidation.WithMessage("missing partial-signature proof in Round4OutputP2P message")
 	}
 	return nil
 }

@@ -1,6 +1,7 @@
 package trusted_dealer_test
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/k256"
 	"github.com/bronlabs/bron-crypto/pkg/base/datastructures/hashmap"
 	"github.com/bronlabs/bron-crypto/pkg/base/prng/pcg"
+	"github.com/bronlabs/bron-crypto/pkg/commitments/intcom"
 	"github.com/bronlabs/bron-crypto/pkg/encryption/paillier"
 	"github.com/bronlabs/bron-crypto/pkg/mpc"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing"
@@ -17,6 +19,7 @@ import (
 	"github.com/bronlabs/bron-crypto/pkg/mpc/signatures/ecdsa/lindell17"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/signatures/ecdsa/lindell17/keygen/trusted_dealer"
 	ntu "github.com/bronlabs/bron-crypto/pkg/network/testutils"
+	"github.com/bronlabs/bron-crypto/pkg/proofs"
 )
 
 func TestDealRandomEncryptsRawMSPShareComponents(t *testing.T) {
@@ -29,7 +32,7 @@ func TestDealRandomEncryptsRawMSPShareComponents(t *testing.T) {
 	accessStructure, err := cnf.ConvertToCNF(thresholdAccessStructure)
 	require.NoError(t, err)
 
-	shards, publicKey, err := trusted_dealer.DealRandom(curve, accessStructure, 1024, pcg.NewRandomised())
+	shards, publicKey, err := trusted_dealer.DealRandom(curve, accessStructure, 1280, pcg.NewRandomised())
 	require.NoError(t, err)
 	require.Equal(t, shareholders.Size(), shards.Size())
 
@@ -80,7 +83,10 @@ func TestDealRandomEncryptsRawMSPShareComponents(t *testing.T) {
 	}
 	auxInfo, err := lindell17.NewAuxiliaryInfo(
 		holderShard.PaillierSecretKey(),
+		holderShard.CommitmentKey(),
+		holderShard.EncryptedShare(),
 		holderShard.PaillierPublicKeys(),
+		holderShard.CommitmentKeys(),
 		malformedEncryptedShares.Freeze(),
 	)
 	require.NoError(t, err)
@@ -100,6 +106,29 @@ func TestDealRandomRejectsZeroPaillierKeyLength(t *testing.T) {
 	require.ErrorIs(t, err, trusted_dealer.ErrInvalidArgument)
 }
 
+// TestDealRandomRejectsPaillierModulusBelowComponentBound checks that the
+// dealer sizes the Paillier modulus bound by the share's component count: a
+// 1060-bit modulus clears the bound of a one-component share, about 2^1058,
+// but not the fourfold bound of a four-component share.
+func TestDealRandomRejectsPaillierModulusBelowComponentBound(t *testing.T) {
+	t.Parallel()
+
+	const keyLen = 1060
+	curve := k256.NewCurve()
+	twoOfTwo, err := threshold.NewThresholdAccessStructure(2, sharing.NewOrdinalShareholderSet(2))
+	require.NoError(t, err)
+	_, _, err = trusted_dealer.DealRandom(curve, twoOfTwo, keyLen, pcg.NewRandomised())
+	require.NoError(t, err)
+
+	twoOfFive, err := threshold.NewThresholdAccessStructure(2, sharing.NewOrdinalShareholderSet(5))
+	require.NoError(t, err)
+	fourComponents, err := cnf.ConvertToCNF(twoOfFive)
+	require.NoError(t, err)
+	_, _, err = trusted_dealer.DealRandom(curve, fourComponents, keyLen, pcg.NewRandomised())
+	require.ErrorIs(t, err, proofs.ErrValidationFailed)
+	require.Contains(t, fmt.Sprintf("%+v", err), "too small to sign with 4 share components")
+}
+
 func TestDealRandomStoresNoUnqualifiedPeerMaterial(t *testing.T) {
 	t.Parallel()
 
@@ -107,7 +136,7 @@ func TestDealRandomStoresNoUnqualifiedPeerMaterial(t *testing.T) {
 	accessStructure, err := threshold.NewThresholdAccessStructure(3, shareholders)
 	require.NoError(t, err)
 
-	shards, _, err := trusted_dealer.DealRandom(k256.NewCurve(), accessStructure, 1024, pcg.NewRandomised())
+	shards, _, err := trusted_dealer.DealRandom(k256.NewCurve(), accessStructure, 1280, pcg.NewRandomised())
 	require.NoError(t, err)
 	for _, shard := range shards.Iter() {
 		require.Zero(t, shard.PaillierPublicKeys().Size())
@@ -121,7 +150,7 @@ func TestLindell17ConstructorsRejectZeroValueNestedMaterial(t *testing.T) {
 	shareholders := sharing.NewOrdinalShareholderSet(2)
 	accessStructure, err := threshold.NewThresholdAccessStructure(2, shareholders)
 	require.NoError(t, err)
-	shards, _, err := trusted_dealer.DealRandom(k256.NewCurve(), accessStructure, 1024, pcg.NewRandomised())
+	shards, _, err := trusted_dealer.DealRandom(k256.NewCurve(), accessStructure, 1280, pcg.NewRandomised())
 	require.NoError(t, err)
 	holderShard, ok := shards.Get(1)
 	require.True(t, ok)
@@ -130,10 +159,24 @@ func TestLindell17ConstructorsRejectZeroValueNestedMaterial(t *testing.T) {
 	peerPublicKey, ok := holderShard.PaillierPublicKeys().Get(2)
 	require.True(t, ok)
 
+	peerCommitmentKey, ok := holderShard.CommitmentKeys().Get(2)
+	require.True(t, ok)
+	validCommitmentKeys := hashmap.NewComparable[sharing.ID, *intcom.CommitmentKey]()
+	validCommitmentKeys.Put(2, peerCommitmentKey)
+
 	emptyPublicKeys := hashmap.NewComparable[sharing.ID, *paillier.PublicKey]().Freeze()
+	emptyCommitmentKeys := hashmap.NewComparable[sharing.ID, *intcom.CommitmentKey]().Freeze()
 	emptyCiphertexts := hashmap.NewComparable[sharing.ID, []*paillier.Ciphertext]().Freeze()
 	require.NotPanics(t, func() {
-		_, err = lindell17.NewAuxiliaryInfo(new(paillier.SecretKey), emptyPublicKeys, emptyCiphertexts)
+		_, err = lindell17.NewAuxiliaryInfo(new(paillier.SecretKey), holderShard.CommitmentKey(), holderShard.EncryptedShare(), emptyPublicKeys, emptyCommitmentKeys, emptyCiphertexts)
+	})
+	require.ErrorIs(t, err, lindell17.ErrInvalidArgument)
+	require.NotPanics(t, func() {
+		_, err = lindell17.NewAuxiliaryInfo(holderShard.PaillierSecretKey(), new(intcom.CommitmentKey), holderShard.EncryptedShare(), emptyPublicKeys, emptyCommitmentKeys, emptyCiphertexts)
+	})
+	require.ErrorIs(t, err, lindell17.ErrInvalidArgument)
+	require.NotPanics(t, func() {
+		_, err = lindell17.NewAuxiliaryInfo(holderShard.PaillierSecretKey(), holderShard.CommitmentKey(), nil, emptyPublicKeys, emptyCommitmentKeys, emptyCiphertexts)
 	})
 	require.ErrorIs(t, err, lindell17.ErrInvalidArgument)
 
@@ -142,7 +185,7 @@ func TestLindell17ConstructorsRejectZeroValueNestedMaterial(t *testing.T) {
 	validCiphertexts := hashmap.NewComparable[sharing.ID, []*paillier.Ciphertext]()
 	validCiphertexts.Put(2, peerCiphertexts)
 	require.NotPanics(t, func() {
-		_, err = lindell17.NewAuxiliaryInfo(holderShard.PaillierSecretKey(), invalidPublicKeys.Freeze(), validCiphertexts.Freeze())
+		_, err = lindell17.NewAuxiliaryInfo(holderShard.PaillierSecretKey(), holderShard.CommitmentKey(), holderShard.EncryptedShare(), invalidPublicKeys.Freeze(), validCommitmentKeys.Freeze(), validCiphertexts.Freeze())
 	})
 	require.ErrorIs(t, err, lindell17.ErrInvalidArgument)
 
@@ -151,13 +194,22 @@ func TestLindell17ConstructorsRejectZeroValueNestedMaterial(t *testing.T) {
 	invalidCiphertexts := hashmap.NewComparable[sharing.ID, []*paillier.Ciphertext]()
 	invalidCiphertexts.Put(2, []*paillier.Ciphertext{new(paillier.Ciphertext)})
 	require.NotPanics(t, func() {
-		_, err = lindell17.NewAuxiliaryInfo(holderShard.PaillierSecretKey(), validPublicKeys.Freeze(), invalidCiphertexts.Freeze())
+		_, err = lindell17.NewAuxiliaryInfo(holderShard.PaillierSecretKey(), holderShard.CommitmentKey(), holderShard.EncryptedShare(), validPublicKeys.Freeze(), validCommitmentKeys.Freeze(), invalidCiphertexts.Freeze())
+	})
+	require.ErrorIs(t, err, lindell17.ErrInvalidArgument)
+	invalidCommitmentKeys := hashmap.NewComparable[sharing.ID, *intcom.CommitmentKey]()
+	invalidCommitmentKeys.Put(2, new(intcom.CommitmentKey))
+	require.NotPanics(t, func() {
+		_, err = lindell17.NewAuxiliaryInfo(holderShard.PaillierSecretKey(), holderShard.CommitmentKey(), holderShard.EncryptedShare(), validPublicKeys.Freeze(), invalidCommitmentKeys.Freeze(), validCiphertexts.Freeze())
 	})
 	require.ErrorIs(t, err, lindell17.ErrInvalidArgument)
 
 	validAuxInfo, err := lindell17.NewAuxiliaryInfo(
 		holderShard.PaillierSecretKey(),
+		holderShard.CommitmentKey(),
+		holderShard.EncryptedShare(),
 		holderShard.PaillierPublicKeys(),
+		holderShard.CommitmentKeys(),
 		holderShard.EncryptedShares(),
 	)
 	require.NoError(t, err)
