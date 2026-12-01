@@ -1,6 +1,7 @@
 package dkg_test
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
@@ -9,330 +10,356 @@ import (
 
 	"github.com/bronlabs/errs-go/errs"
 
+	"github.com/bronlabs/bron-crypto/pkg/base"
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/k256"
+	ds "github.com/bronlabs/bron-crypto/pkg/base/datastructures"
 	"github.com/bronlabs/bron-crypto/pkg/base/datastructures/hashmap"
-	baseprng "github.com/bronlabs/bron-crypto/pkg/base/prng"
 	"github.com/bronlabs/bron-crypto/pkg/base/prng/pcg"
 	"github.com/bronlabs/bron-crypto/pkg/base/serde"
+	"github.com/bronlabs/bron-crypto/pkg/commitments/intcom"
+	"github.com/bronlabs/bron-crypto/pkg/encryption/paillier"
+	"github.com/bronlabs/bron-crypto/pkg/mpc"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/dkg/trusteddealer"
 	session_testutils "github.com/bronlabs/bron-crypto/pkg/mpc/session/testutils"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing"
+	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing/accessstructures"
+	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing/accessstructures/cnf"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing/accessstructures/threshold"
+	"github.com/bronlabs/bron-crypto/pkg/mpc/signatures/ecdsa/lindell17"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/signatures/ecdsa/lindell17/keygen/dkg"
-	"github.com/bronlabs/bron-crypto/pkg/network"
 	ntu "github.com/bronlabs/bron-crypto/pkg/network/testutils"
 	"github.com/bronlabs/bron-crypto/pkg/proofs"
-	paillierrange "github.com/bronlabs/bron-crypto/pkg/proofs/paillier/range"
-	"github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compiler/fiatshamir"
+	"github.com/bronlabs/bron-crypto/pkg/proofs/lindellsegev26/pdl"
+	"github.com/bronlabs/bron-crypto/pkg/proofs/paillier/pailliern"
 )
 
-type nestedProofParticipant = dkg.Participant[*k256.Point, *k256.BaseFieldElement, *k256.Scalar]
+type (
+	k256Participant = dkg.Participant[*k256.Point, *k256.BaseFieldElement, *k256.Scalar]
+	k256Broadcast   = dkg.Round1Broadcast[*k256.Point, *k256.BaseFieldElement, *k256.Scalar]
+	k256Component   = dkg.ComponentProof[*k256.Point, *k256.BaseFieldElement, *k256.Scalar]
+	k256Shard       = lindell17.Shard[*k256.Point, *k256.BaseFieldElement, *k256.Scalar]
+	k256BaseShards  = ds.Map[sharing.ID, *mpc.BaseShard[*k256.Point, *k256.Scalar]]
+)
 
-//nolint:paralleltest // Subtests share participants whose protocol rounds advance sequentially.
-func TestLindell17DKGRejectsMalformedNestedProofFields(t *testing.T) {
-	t.Parallel()
+// cnf2of3 is a sharing whose shares have more than one component.
+func cnf2of3(t *testing.T) accessstructures.Monotone {
+	t.Helper()
+	thresholdAccessStructure, err := threshold.NewThresholdAccessStructure(2, sharing.NewOrdinalShareholderSet(3))
+	require.NoError(t, err)
+	accessStructure, err := cnf.ConvertToCNF(thresholdAccessStructure)
+	require.NoError(t, err)
+	return accessStructure
+}
 
+// setup deals the access structure over three shareholders and runs round 1
+// for every participant.
+func setup(t *testing.T, accessStructure accessstructures.Monotone) (map[sharing.ID]*k256Participant, []*k256Participant, map[sharing.ID]*k256Broadcast) {
+	t.Helper()
+	baseShards, err := trusteddealer.Deal(k256.NewCurve(), accessStructure, pcg.NewRandomised())
+	require.NoError(t, err)
+	return setupSession(t, accessStructure, baseShards)
+}
+
+// setupSession starts a fresh session over the given base shards and runs
+// round 1 for every participant.
+func setupSession(t *testing.T, accessStructure accessstructures.Monotone, baseShards k256BaseShards) (map[sharing.ID]*k256Participant, []*k256Participant, map[sharing.ID]*k256Broadcast) {
+	t.Helper()
 	curve := k256.NewCurve()
-	shareholders := sharing.NewOrdinalShareholderSet(2)
-	accessStructure, err := threshold.NewThresholdAccessStructure(2, shareholders)
-	require.NoError(t, err)
-	baseShards, err := trusteddealer.Deal(curve, accessStructure, pcg.NewRandomised())
-	require.NoError(t, err)
-	contexts := session_testutils.MakeRandomContexts(t, shareholders, pcg.NewRandomised())
+	shareholders := accessStructure.Shareholders()
 
-	ids := []sharing.ID{1, 2}
-	participants := make(map[sharing.ID]*nestedProofParticipant, len(ids))
-	participantList := make([]*nestedProofParticipant, 0, len(ids))
-	for _, id := range ids {
+	contexts := session_testutils.MakeRandomContexts(t, shareholders, pcg.NewRandomised())
+	participants := make(map[sharing.ID]*k256Participant, shareholders.Size())
+	participantList := make([]*k256Participant, 0, shareholders.Size())
+	for id := range shareholders.Iter() {
 		baseShard, ok := baseShards.Get(id)
 		require.True(t, ok)
-		participant, err := dkg.NewParticipant(
-			contexts[id],
-			baseShard,
-			1024,
-			curve,
-			baseprng.NewThreadSafeReader(pcg.NewRandomised()),
-			fiatshamir.Name,
-		)
+		participant, err := dkg.NewParticipant(contexts[id], baseShard, 1280, curve, pcg.NewRandomised())
 		require.NoError(t, err)
 		participants[id] = participant
 		participantList = append(participantList, participant)
 	}
-
-	round1Outputs := make(map[sharing.ID]*dkg.Round1Broadcast[*k256.Point, *k256.BaseFieldElement, *k256.Scalar], len(ids))
-	for _, id := range ids {
-		round1Outputs[id], err = participants[id].Round1()
+	broadcasts := make(map[sharing.ID]*k256Broadcast, shareholders.Size())
+	for id, participant := range participants {
+		broadcast, err := participant.Round1()
 		require.NoError(t, err)
+		broadcasts[id] = broadcast
 	}
-	round2Inputs := ntu.MapBroadcastO2I(t, participantList, round1Outputs)
-	round2Outputs := make(map[sharing.ID]*dkg.Round2Broadcast[*k256.Point, *k256.BaseFieldElement, *k256.Scalar], len(ids))
-	for _, id := range ids {
-		round2Outputs[id], err = participants[id].Round2(round2Inputs[id])
-		require.NoError(t, err)
-	}
-	round3Inputs := ntu.MapBroadcastO2I(t, participantList, round2Outputs)
-	round3Outputs := make(map[sharing.ID]*dkg.Round3Broadcast[*k256.Point, *k256.BaseFieldElement, *k256.Scalar], len(ids))
-	for _, id := range ids {
-		round3Outputs[id], err = participants[id].Round3(round3Inputs[id])
-		require.NoError(t, err)
-	}
-	round4Inputs := ntu.MapBroadcastO2I(t, participantList, round3Outputs)
-	round4Outputs := make(map[sharing.ID]network.OutgoingUnicasts[*dkg.Round4P2P[*k256.Point, *k256.BaseFieldElement, *k256.Scalar], *nestedProofParticipant], len(ids))
-	for _, id := range ids {
-		round4Outputs[id], err = participants[id].Round4(round4Inputs[id])
-		require.NoError(t, err)
-	}
-	round5Inputs := ntu.MapUnicastO2I(t, participantList, round4Outputs)
-
-	const victim, sender sharing.ID = 1, 2
-	validRound4, ok := round5Inputs[victim].Get(sender)
-	require.True(t, ok)
-	otherDirectionRound4, ok := round5Inputs[sender].Get(victim)
-	require.True(t, ok)
-
-	t.Run("LP statement with nil group element", func(t *testing.T) {
-		tampered := *validRound4
-		lpOutput := *validRound4.LpRound1Output
-		lpOutput.X = slices.Clone(lpOutput.X)
-		statement := *lpOutput.X[0]
-		statement.X = nil
-		lpOutput.X[0] = &statement
-		tampered.LpRound1Output = &lpOutput
-
-		requireNestedProofDeserializationError(t, &tampered)
-	})
-
-	t.Run("LP commitment with nil group element", func(t *testing.T) {
-		tampered := *validRound4
-		lpOutput := *validRound4.LpRound1Output
-		lpOutput.NthRootsProverOutput = slices.Clone(lpOutput.NthRootsProverOutput)
-		commitment := *lpOutput.NthRootsProverOutput[0]
-		commitment.A = nil
-		lpOutput.NthRootsProverOutput[0] = &commitment
-		tampered.LpRound1Output = &lpOutput
-
-		requireNestedProofDeserializationError(t, &tampered)
-	})
-
-	t.Run("LPDL ciphertext from wrong Paillier group", func(t *testing.T) {
-		tampered := *validRound4
-		tampered.Components = slices.Clone(validRound4.Components)
-		component := *tampered.Components[0]
-		lpdlOutput := *component.LpdlPrimeRound1Output
-		lpdlOutput.CPrime = otherDirectionRound4.Components[0].LpdlPrimeRound1Output.CPrime
-		component.LpdlPrimeRound1Output = &lpdlOutput
-		tampered.Components[0] = &component
-		wireMessage := ntu.CBORRoundTrip(t, &tampered)
-
-		requireNestedProofValidationError(t, func() error {
-			_, err := participants[victim].Round5(singletonNestedProofMessage(sender, wireMessage))
-			return err
-		})
-	})
-
-	round5Outputs := make(map[sharing.ID]network.OutgoingUnicasts[*dkg.Round5P2P[*k256.Point, *k256.BaseFieldElement, *k256.Scalar], *nestedProofParticipant], len(ids))
-	for _, id := range ids {
-		round5Outputs[id], err = participants[id].Round5(round5Inputs[id])
-		require.NoError(t, err)
-	}
-	round6Inputs := ntu.MapUnicastO2I(t, participantList, round5Outputs)
-	validRound5, ok := round6Inputs[victim].Get(sender)
-	require.True(t, ok)
-
-	for _, tc := range []struct {
-		name       string
-		doublePart bool
-	}{
-		{name: "LPDL range commitment with nil C1", doublePart: false},
-		{name: "LPDL range commitment with nil C2", doublePart: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tampered := *validRound5
-			tampered.Components = slices.Clone(validRound5.Components)
-			component := *tampered.Components[0]
-			lpdlOutput := *component.LpdlPrimeRound2Output
-			rangeCommitment := *lpdlOutput.RangeProverOutput
-			if tc.doublePart {
-				rangeCommitment.C2 = slices.Clone(rangeCommitment.C2)
-				rangeCommitment.C2[0] = nil
-			} else {
-				rangeCommitment.C1 = slices.Clone(rangeCommitment.C1)
-				rangeCommitment.C1[0] = nil
-			}
-			lpdlOutput.RangeProverOutput = &rangeCommitment
-			component.LpdlPrimeRound2Output = &lpdlOutput
-			tampered.Components[0] = &component
-			wireMessage := ntu.CBORRoundTrip(t, &tampered)
-
-			requireNestedProofValidationError(t, func() error {
-				_, err := participants[victim].Round6(singletonNestedProofMessage(sender, wireMessage))
-				return err
-			})
-		})
-	}
-
-	round6Outputs := make(map[sharing.ID]network.OutgoingUnicasts[*dkg.Round6P2P[*k256.Point, *k256.BaseFieldElement, *k256.Scalar], *nestedProofParticipant], len(ids))
-	for _, id := range ids {
-		round6Outputs[id], err = participants[id].Round6(round6Inputs[id])
-		require.NoError(t, err)
-	}
-	round7Inputs := ntu.MapUnicastO2I(t, participantList, round6Outputs)
-	validRound6, ok := round7Inputs[victim].Get(sender)
-	require.True(t, ok)
-
-	t.Run("LP response with nil group element", func(t *testing.T) {
-		tampered := *validRound6
-		lpOutput := *validRound6.LpRound3Output
-		lpOutput.NthRootsProverOutput = slices.Clone(lpOutput.NthRootsProverOutput)
-		response := *lpOutput.NthRootsProverOutput[0]
-		response.Z = nil
-		lpOutput.NthRootsProverOutput[0] = &response
-		tampered.LpRound3Output = &lpOutput
-
-		requireNestedProofDeserializationError(t, &tampered)
-	})
-
-	round7Outputs := make(map[sharing.ID]network.OutgoingUnicasts[*dkg.Round7P2P[*k256.Point, *k256.BaseFieldElement, *k256.Scalar], *nestedProofParticipant], len(ids))
-	for _, id := range ids {
-		round7Outputs[id], err = participants[id].Round7(round7Inputs[id])
-		require.NoError(t, err)
-	}
-	round8Inputs := ntu.MapUnicastO2I(t, participantList, round7Outputs)
-	validRound7, ok := round8Inputs[victim].Get(sender)
-	require.True(t, ok)
-
-	t.Run("LPDL range response with nil plaintext", func(t *testing.T) {
-		tampered := *validRound7
-		tampered.Components = slices.Clone(validRound7.Components)
-		component := *tampered.Components[0]
-		lpdlOutput := *component.LpdlPrimeRound4Output
-		response := cloneRangeResponse(lpdlOutput.RangeProverOutput)
-		mutated := false
-		for i := range response.W1 {
-			response.W1[i] = nil
-			mutated = true
-			break
-		}
-		if !mutated {
-			for i := range response.Wj {
-				response.Wj[i] = nil
-				mutated = true
-				break
-			}
-		}
-		require.True(t, mutated)
-		lpdlOutput.RangeProverOutput = response
-		component.LpdlPrimeRound4Output = &lpdlOutput
-		tampered.Components[0] = &component
-		wireMessage := ntu.CBORRoundTrip(t, &tampered)
-
-		requireNestedProofValidationError(t, func() error {
-			_, err := participants[victim].Round8(singletonNestedProofMessage(sender, wireMessage))
-			return err
-		})
-	})
-
-	t.Run("LPDL range response with nil nonce", func(t *testing.T) {
-		tampered := *validRound7
-		tampered.Components = slices.Clone(validRound7.Components)
-		component := *tampered.Components[0]
-		lpdlOutput := *component.LpdlPrimeRound4Output
-		response := cloneRangeResponse(lpdlOutput.RangeProverOutput)
-		mutated := false
-		for i := range response.R1 {
-			response.R1[i] = nil
-			mutated = true
-			break
-		}
-		if !mutated {
-			for i := range response.Rj {
-				response.Rj[i] = nil
-				mutated = true
-				break
-			}
-		}
-		require.True(t, mutated)
-		lpdlOutput.RangeProverOutput = response
-		component.LpdlPrimeRound4Output = &lpdlOutput
-		tampered.Components[0] = &component
-		wireMessage := ntu.CBORRoundTrip(t, &tampered)
-
-		requireNestedProofValidationError(t, func() error {
-			_, err := participants[victim].Round8(singletonNestedProofMessage(sender, wireMessage))
-			return err
-		})
-	})
-
-	t.Run("LPDL range response with inconsistent map keys", func(t *testing.T) {
-		tampered := *validRound7
-		tampered.Components = slices.Clone(validRound7.Components)
-		component := *tampered.Components[0]
-		lpdlOutput := *component.LpdlPrimeRound4Output
-		response := cloneRangeResponse(lpdlOutput.RangeProverOutput)
-		mutated := false
-		for i := range response.R1 {
-			delete(response.R1, i)
-			mutated = true
-			break
-		}
-		if !mutated {
-			for i := range response.Rj {
-				delete(response.Rj, i)
-				mutated = true
-				break
-			}
-		}
-		require.True(t, mutated)
-		lpdlOutput.RangeProverOutput = response
-		component.LpdlPrimeRound4Output = &lpdlOutput
-		tampered.Components[0] = &component
-		wireMessage := ntu.CBORRoundTrip(t, &tampered)
-
-		requireNestedProofValidationError(t, func() error {
-			_, err := participants[victim].Round8(singletonNestedProofMessage(sender, wireMessage))
-			return err
-		})
-	})
-
-	for _, id := range ids {
-		_, err = participants[id].Round8(round8Inputs[id])
-		require.NoError(t, err)
-	}
+	return participants, participantList, broadcasts
 }
 
-func singletonNestedProofMessage[M network.Message[*nestedProofParticipant]](sender sharing.ID, message M) network.RoundMessages[M, *nestedProofParticipant] {
-	messages := hashmap.NewComparable[sharing.ID, M]()
-	messages.Put(sender, message)
-	return messages.Freeze()
+// withComponents returns a copy of the broadcast with the components replaced.
+func withComponents(broadcast *k256Broadcast, components []*k256Component) *k256Broadcast {
+	tampered := *broadcast
+	tampered.Components = components
+	return &tampered
 }
 
-func requireNestedProofValidationError(t *testing.T, run func() error) {
+func cloneComponents(broadcast *k256Broadcast) []*k256Component {
+	components := slices.Clone(broadcast.Components)
+	for i, component := range components {
+		copied := *component
+		components[i] = &copied
+	}
+	return components
+}
+
+func TestRound1BroadcastValidation(t *testing.T) {
+	t.Parallel()
+	participants, _, broadcasts := setup(t, cnf2of3(t))
+	broadcast := broadcasts[1]
+	receiver := participants[2]
+	require.Greater(t, len(broadcast.Components), 1)
+	require.NoError(t, broadcast.Validate(receiver, 1))
+
+	var nilBroadcast *k256Broadcast
+	require.ErrorIs(t, nilBroadcast.Validate(receiver, 1), dkg.ErrValidation)
+
+	t.Run("missing Paillier proof", func(t *testing.T) {
+		t.Parallel()
+		tampered := *broadcast
+		tampered.PaillierProof = nil
+		require.ErrorIs(t, tampered.Validate(receiver, 1), dkg.ErrValidation)
+	})
+	t.Run("missing commitment key or proof", func(t *testing.T) {
+		t.Parallel()
+		tampered := *broadcast
+		tampered.CommitmentKey = nil
+		require.ErrorIs(t, tampered.Validate(receiver, 1), dkg.ErrValidation)
+		tampered = *broadcast
+		tampered.CommitmentKeyProof = nil
+		require.ErrorIs(t, tampered.Validate(receiver, 1), dkg.ErrValidation)
+	})
+	t.Run("wrong key length", func(t *testing.T) {
+		t.Parallel()
+		secretKey, err := paillier.SampleSecretKey(512, pcg.NewRandomised())
+		require.NoError(t, err)
+		tampered := *broadcast
+		tampered.PaillierPublicKey = secretKey.Public()
+		require.ErrorContains(t, tampered.Validate(receiver, 1), "invalid Paillier public key size")
+	})
+	t.Run("wrong commitment key length", func(t *testing.T) {
+		t.Parallel()
+		commitmentKey, err := intcom.SampleCommitmentKey(512, pcg.NewRandomised())
+		require.NoError(t, err)
+		tampered := *broadcast
+		tampered.CommitmentKey = commitmentKey
+		require.ErrorContains(t, tampered.Validate(receiver, 1), "invalid commitment key size")
+	})
+	t.Run("wrong component count", func(t *testing.T) {
+		t.Parallel()
+		require.ErrorContains(t, withComponents(broadcast, broadcast.Components[:1]).Validate(receiver, 1), "component count")
+	})
+	t.Run("nil component", func(t *testing.T) {
+		t.Parallel()
+		components := cloneComponents(broadcast)
+		components[0] = nil
+		require.ErrorContains(t, withComponents(broadcast, components).Validate(receiver, 1), "wrong MSP row identifier")
+	})
+	t.Run("reordered rows", func(t *testing.T) {
+		t.Parallel()
+		components := cloneComponents(broadcast)
+		components[0], components[1] = components[1], components[0]
+		require.ErrorContains(t, withComponents(broadcast, components).Validate(receiver, 1), "wrong MSP row identifier")
+	})
+	t.Run("ciphertext under another key", func(t *testing.T) {
+		t.Parallel()
+		components := cloneComponents(broadcast)
+		components[0].Ciphertext = broadcasts[3].Components[0].Ciphertext
+		require.ErrorContains(t, withComponents(broadcast, components).Validate(receiver, 1), "not a unit under the sender's Paillier key")
+	})
+	t.Run("missing PDL proof", func(t *testing.T) {
+		t.Parallel()
+		components := cloneComponents(broadcast)
+		components[0].Proof = nil
+		require.ErrorContains(t, withComponents(broadcast, components).Validate(receiver, 1), "missing PDL proof")
+	})
+}
+
+// round2With delivers the (possibly tampered) broadcasts to receiver through
+// a CBOR round trip and runs its round 2.
+func round2With(t *testing.T, participantList []*k256Participant, receiver *k256Participant, broadcasts map[sharing.ID]*k256Broadcast) error {
 	t.Helper()
-	var err error
-	require.NotPanics(t, func() {
-		err = run()
-	})
-	require.Error(t, err)
-	require.True(t, errs.Is(err, dkg.ErrValidation), "expected wrapped DKG validation error, got: %v", err)
+	inputs := ntu.MapBroadcastO2I(t, participantList, broadcasts)
+	_, err := receiver.Round2(inputs[receiver.SharingID()])
+	return err
 }
 
-func requireNestedProofDeserializationError[T any](t *testing.T, message T) {
-	t.Helper()
+func TestRound2RejectsTamperedProofs(t *testing.T) {
+	t.Parallel()
+	participants, participantList, broadcasts := setup(t, cnf2of3(t))
+	broadcast := broadcasts[1]
 
-	data, err := serde.MarshalCBOR(message)
+	// requireAttributedRejection checks that receiver 2 rejects the tampered
+	// broadcast of sender 1 with a verification error attributed to sender 1.
+	requireAttributedRejection := func(t *testing.T, tampered *k256Broadcast, sentinel error) error {
+		t.Helper()
+		tamperedBroadcasts := maps.Clone(broadcasts)
+		tamperedBroadcasts[1] = tampered
+		var err error
+		require.NotPanics(t, func() { err = round2With(t, participantList, participants[2], tamperedBroadcasts) })
+		require.ErrorIs(t, err, sentinel)
+		culprit, ok := errs.HasTag(err, base.IdentifiableAbortPartyIDTag)
+		require.True(t, ok, "the error must name the sender")
+		require.Equal(t, sharing.ID(1), culprit)
+		return err
+	}
+
+	t.Run("Paillier key and proof of another party", func(t *testing.T) {
+		t.Parallel()
+		// Party 3's whole broadcast relabelled with party 1's rows passes the
+		// shape checks; the key proof must still fail because its transcript
+		// names the prover.
+		components := cloneComponents(broadcasts[3])
+		for i, component := range components {
+			component.Row = broadcast.Components[i].Row
+		}
+		tampered := *broadcasts[3]
+		tampered.Components = components
+		require.NoError(t, tampered.Validate(participants[2], 1))
+		err := requireAttributedRejection(t, &tampered, proofs.ErrVerificationFailed)
+		require.Contains(t, fmt.Sprintf("%+v", err), "Paillier-key validity")
+	})
+	t.Run("tampered Paillier-key proof", func(t *testing.T) {
+		t.Parallel()
+		roots := slices.Clone(broadcast.PaillierProof.Roots())
+		roots[0] = roots[0].Increment()
+		proof, err := pailliern.NewProof(roots)
+		require.NoError(t, err)
+		tampered := *broadcast
+		tampered.PaillierProof = proof
+		requireAttributedRejection(t, &tampered, proofs.ErrVerificationFailed)
+	})
+	t.Run("commitment-parameters proof of another party", func(t *testing.T) {
+		t.Parallel()
+		tampered := *broadcast
+		tampered.CommitmentKeyProof = broadcasts[3].CommitmentKeyProof
+		requireAttributedRejection(t, &tampered, proofs.ErrVerificationFailed)
+	})
+	t.Run("commitment key of another party", func(t *testing.T) {
+		t.Parallel()
+		tampered := *broadcast
+		tampered.CommitmentKey = broadcasts[3].CommitmentKey
+		requireAttributedRejection(t, &tampered, proofs.ErrVerificationFailed)
+	})
+	t.Run("tampered PDL response", func(t *testing.T) {
+		t.Parallel()
+		components := cloneComponents(broadcast)
+		original := components[0].Proof
+		response, err := pdl.NewResponse(original.Response().Integer().Increment(), original.Response().Nonce())
+		require.NoError(t, err)
+		proof, err := pdl.NewProof(original.First(), response, original.RangeProof())
+		require.NoError(t, err)
+		components[0].Proof = proof
+		requireAttributedRejection(t, withComponents(broadcast, components), proofs.ErrVerificationFailed)
+	})
+	t.Run("ciphertext of a different value", func(t *testing.T) {
+		t.Parallel()
+		components := cloneComponents(broadcast)
+		one, err := paillier.NewPlaintext(broadcast.PaillierPublicKey.PlaintextGroup().One())
+		require.NoError(t, err)
+		shifted, err := broadcast.PaillierPublicKey.Shift(components[0].Ciphertext, one)
+		require.NoError(t, err)
+		components[0].Ciphertext = shifted
+		requireAttributedRejection(t, withComponents(broadcast, components), proofs.ErrVerificationFailed)
+	})
+	t.Run("proof of another row", func(t *testing.T) {
+		t.Parallel()
+		components := cloneComponents(broadcast)
+		components[0].Ciphertext, components[1].Ciphertext = components[1].Ciphertext, components[0].Ciphertext
+		components[0].Proof, components[1].Proof = components[1].Proof, components[0].Proof
+		requireAttributedRejection(t, withComponents(broadcast, components), proofs.ErrVerificationFailed)
+	})
+	t.Run("honest broadcasts are accepted", func(t *testing.T) {
+		t.Parallel()
+		require.NoError(t, round2With(t, participantList, participants[3], broadcasts))
+	})
+}
+
+// TestRound2VerifiesUnqualifiedPeers uses a 3-of-3 structure, in which no
+// pair can sign, so nothing is stored; every broadcast must still be
+// verified and a bad one attributed to its sender.
+func TestRound2VerifiesUnqualifiedPeers(t *testing.T) {
+	t.Parallel()
+	accessStructure, err := threshold.NewThresholdAccessStructure(3, sharing.NewOrdinalShareholderSet(3))
 	require.NoError(t, err)
-	_, err = serde.UnmarshalCBOR[T](data)
-	require.True(t, errs.Is(err, proofs.ErrInvalidArgument), "expected invalid proof deserialisation error, got: %v", err)
+	participants, participantList, broadcasts := setup(t, accessStructure)
+
+	roots := slices.Clone(broadcasts[1].PaillierProof.Roots())
+	roots[0] = roots[0].Increment()
+	proof, err := pailliern.NewProof(roots)
+	require.NoError(t, err)
+	tampered := *broadcasts[1]
+	tampered.PaillierProof = proof
+	tamperedBroadcasts := maps.Clone(broadcasts)
+	tamperedBroadcasts[1] = &tampered
+
+	err = round2With(t, participantList, participants[2], tamperedBroadcasts)
+	require.ErrorIs(t, err, proofs.ErrVerificationFailed)
+	culprit, ok := errs.HasTag(err, base.IdentifiableAbortPartyIDTag)
+	require.True(t, ok)
+	require.Equal(t, sharing.ID(1), culprit)
+
+	inputs := ntu.MapBroadcastO2I(t, participantList, broadcasts)
+	shard, err := participants[3].Round2(inputs[3])
+	require.NoError(t, err)
+	require.Zero(t, shard.PaillierPublicKeys().Size())
+	require.Zero(t, shard.EncryptedShares().Size())
 }
 
-func cloneRangeResponse(response *paillierrange.Response) *paillierrange.Response {
-	clone := *response
-	clone.W1 = maps.Clone(response.W1)
-	clone.R1 = maps.Clone(response.R1)
-	clone.W2 = maps.Clone(response.W2)
-	clone.R2 = maps.Clone(response.R2)
-	clone.Wj = maps.Clone(response.Wj)
-	clone.Rj = maps.Clone(response.Rj)
-	clone.J = maps.Clone(response.J)
-	return &clone
+// TestRound2RejectsReplayedBroadcasts runs two sessions over the same base
+// shards and delivers the broadcasts of the first to a participant of the
+// second: every proof is bound to the session transcript, so the replayed
+// broadcast of the first other party is rejected and attributed to it.
+func TestRound2RejectsReplayedBroadcasts(t *testing.T) {
+	t.Parallel()
+	accessStructure := cnf2of3(t)
+	baseShards, err := trusteddealer.Deal(k256.NewCurve(), accessStructure, pcg.NewRandomised())
+	require.NoError(t, err)
+	_, _, replayed := setupSession(t, accessStructure, baseShards)
+	participants, participantList, _ := setupSession(t, accessStructure, baseShards)
+
+	err = round2With(t, participantList, participants[2], replayed)
+	require.ErrorIs(t, err, proofs.ErrVerificationFailed)
+	require.Contains(t, fmt.Sprintf("%+v", err), "Paillier-key validity")
+	culprit, ok := errs.HasTag(err, base.IdentifiableAbortPartyIDTag)
+	require.True(t, ok)
+	require.Equal(t, sharing.ID(1), culprit)
+}
+
+func TestShardCBORRoundTrip(t *testing.T) {
+	t.Parallel()
+	participants, participantList, broadcasts := setup(t, cnf2of3(t))
+	inputs := ntu.MapBroadcastO2I(t, participantList, broadcasts)
+	shard, err := participants[1].Round2(inputs[1])
+	require.NoError(t, err)
+	require.Greater(t, len(shard.EncryptedShare()), 1)
+	require.Equal(t, 2, shard.PaillierPublicKeys().Size())
+
+	data, err := serde.MarshalCBOR(shard)
+	require.NoError(t, err)
+	decoded, err := serde.UnmarshalCBOR[*k256Shard](data)
+	require.NoError(t, err)
+	require.True(t, shard.Equal(decoded))
+	require.True(t, decoded.Equal(shard))
+	require.Equal(t, shard.PaillierPublicKeys().Size(), decoded.PaillierPublicKeys().Size())
+	require.Equal(t, shard.CommitmentKeys().Size(), decoded.CommitmentKeys().Size())
+	require.Equal(t, shard.EncryptedShares().Size(), decoded.EncryptedShares().Size())
+
+	var zero k256Shard
+	require.Error(t, zero.UnmarshalCBOR(data[:len(data)/2]))
+}
+
+func TestRoundOrder(t *testing.T) {
+	t.Parallel()
+	participants, participantList, broadcasts := setup(t, cnf2of3(t))
+	_, err := participants[1].Round1()
+	require.ErrorIs(t, err, dkg.ErrRound, "Round1 twice")
+	inputs := ntu.MapBroadcastO2I(t, participantList, broadcasts)
+	_, err = participants[1].Round2(inputs[1])
+	require.NoError(t, err)
+	_, err = participants[1].Round2(inputs[1])
+	require.ErrorIs(t, err, dkg.ErrRound, "Round2 twice")
+	empty := hashmap.NewComparable[sharing.ID, *k256Broadcast]().Freeze()
+	_, err = participants[2].Round2(empty)
+	require.Error(t, err, "Round2 without messages")
 }
