@@ -51,8 +51,10 @@ The rules behind the table:
   discrete-log proofs of knowledge in the two-party protocol itself.
 
 The signing-phase proof $\Pi_{\mathsf{PaillierECDSA}}$ is the Σ-protocol in
-`paillierecdsa`; wiring it into the two-party signing protocol is separate
-work.
+`paillierecdsa`; the two-party signing protocol in
+`pkg/mpc/signatures/ecdsa/lindell17/signing` attaches it, compiled with
+Fiat–Shamir, to the encrypted partial signature and verifies it before
+decrypting.
 
 ## Reference
 
