@@ -61,12 +61,17 @@ components[127]    = 1   (coefficient of X^0)
 | Addition | `Add` | Bitwise XOR |
 | Subtraction | `Sub` | Same as `Add` (char 2) |
 | Negation | `Neg` | Identity function (char 2) |
-| Multiplication | `Mul` | Shift-and-XOR with modular reduction |
+| Multiplication | `Mul` | Carry-less multiply instructions when available, else shift-and-XOR; modular reduction |
 | Squaring | `Square` | Via `Mul` |
 | Inversion | `TryInv` | Extended Euclidean algorithm for binary polynomials |
 | Division | `TryDiv` | Multiply by inverse |
 
-Multiplication uses the shift-and-XOR algorithm from Section 2.3 of *Guide to Elliptic Curve Cryptography*, with stacked modular reduction per Algorithm 2.40 / Figure 2.9.
+Multiplication has two implementations that produce identical results:
+
+- On amd64 (PCLMULQDQ), arm64 (PMULL) and riscv64 (Zbc `CLMUL`/`CLMULH`, Linux only) the 2×2 limb product is computed with the CPU's carry-less multiply instructions and reduced with two folds using X^128 ≡ X^7 + X^2 + X + 1. The path is selected at start-up from `golang.org/x/sys/cpu`; `GODEBUG=cpu.pclmulqdq=off`, `cpu.pmull=off` or `cpu.zbc=off` disables it, and the `purego` build tag leaves it out entirely.
+- Otherwise the portable shift-and-XOR algorithm from Section 2.3 of *Guide to Elliptic Curve Cryptography* runs, with stacked modular reduction per Algorithm 2.40 / Figure 2.9.
+
+Both paths are constant time: the portable one is branch-free on the operand bits, and the instructions have data-independent latency on mainstream cores (on RISC-V this is the Zkt guarantee).
 
 Inversion uses the binary polynomial extended Euclidean algorithm to find `b` such that `b * el = 1 mod f(X)`.
 

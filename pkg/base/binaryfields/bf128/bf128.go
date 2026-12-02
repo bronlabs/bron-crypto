@@ -376,12 +376,27 @@ func (el *FieldElement) Add(y *FieldElement) *FieldElement {
 	return &FieldElement{el[0] ^ y[0], el[1] ^ y[1]}
 }
 
-// Mul returns el * e in GF(2^128) using carry-less (polynomial) multiplication
+// Mul returns el * rhs in GF(2^128): a carry-less (polynomial) multiplication
 // followed by reduction modulo f(X) = X^128 + X^7 + X^2 + X + 1.
-// The algorithm is the shift-and-XOR method from Section 2.3 of
-// "Guide to Elliptic Curve Cryptography" (Hankerson, Menezes, Vanstone),
-// with stacked modular reduction from Algorithm 2.40 / Figure 2.9.
+//
+// On amd64, arm64 and riscv64 the product uses the CPU's carry-less multiply
+// instructions (PCLMULQDQ, PMULL, Zbc CLMUL/CLMULH) when the CPU reports them;
+// otherwise, and under the purego build tag, the portable mulGeneric runs.
+// Both paths are constant time: the portable one is branch-free and the
+// instructions have data-independent latency on mainstream cores (on RISC-V
+// this is the Zkt guarantee). GODEBUG=cpu.pclmulqdq=off, cpu.pmull=off or
+// cpu.zbc=off forces the portable path on the respective architecture.
 func (el *FieldElement) Mul(rhs *FieldElement) *FieldElement {
+	out := &FieldElement{}
+	mul(out, el, rhs)
+	return out
+}
+
+// mulGeneric sets out to el * rhs with the shift-and-XOR method from Section
+// 2.3 of "Guide to Elliptic Curve Cryptography" (Hankerson, Menezes, Vanstone),
+// with stacked modular reduction from Algorithm 2.40 / Figure 2.9. It is
+// branch-free on the operand bits. out may alias el or rhs.
+func mulGeneric(out, el, rhs *FieldElement) {
 	var z [4]uint64
 	var b = [3]uint64{rhs[0], rhs[1], 0}
 	for k := range 64 {
@@ -407,8 +422,7 @@ func (el *FieldElement) Mul(rhs *FieldElement) *FieldElement {
 		z[i-1] ^= z[i] >> 63
 		z[i-2] ^= z[i]
 	}
-
-	return (*FieldElement)(&[FieldElementLimbs]uint64{z[0], z[1]})
+	out[0], out[1] = z[0], z[1]
 }
 
 // Bytes serialises the field element as 16 big-endian bytes.
