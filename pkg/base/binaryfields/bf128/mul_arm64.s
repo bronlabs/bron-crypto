@@ -42,3 +42,37 @@ TEXT ·mulCLMUL(SB), NOSPLIT, $0-24
 
 	VST1 [V3.D2], (R0)
 	RET
+
+// func sqrNCLMUL(out, el *FieldElement, n int)
+//
+// out = el^(2^n). A squaring has no cross terms, so each round is two PMULLs
+// for (el0^2, el1^2) followed by the same three-multiply reduction as above;
+// the running value stays in V3 across the n rounds.
+TEXT ·sqrNCLMUL(SB), NOSPLIT, $0-24
+	MOVD out+0(FP), R0
+	MOVD el+8(FP), R1
+	MOVD n+16(FP), R4
+
+	VLD1 (R1), [V3.D2]                // V3 = (el0, el1)
+	MOVD $0x87, R3
+	VMOV R3, V7.D[0]
+	VMOV R3, V7.D[1]                  // V7 = (0x87, 0x87)
+	VEOR V8.B16, V8.B16, V8.B16       // V8 = 0
+	CBZ  R4, done
+
+loop:
+	VPMULL  V3.D1, V3.D1, V0.Q1       // V0 = el0^2 = (z0, z1)
+	VPMULL2 V3.D2, V3.D2, V4.Q1       // V4 = el1^2 = (z2, z3)
+	VPMULL  V4.D1, V7.D1, V5.Q1       // V5 = z2 * 0x87 = (u0, u1)
+	VPMULL2 V4.D2, V7.D2, V6.Q1       // V6 = z3 * 0x87 = (v0, v1), v1 < 2^7
+	VPMULL2 V6.D2, V7.D2, V2.Q1       // V2 = v1 * 0x87 = (w0, 0)
+	VEXT    $8, V6.B16, V8.B16, V6.B16 // V6 = (0, v0)
+	VEOR    V5.B16, V0.B16, V3.B16
+	VEOR    V6.B16, V3.B16, V3.B16
+	VEOR    V2.B16, V3.B16, V3.B16    // V3 = (z0^u0^w0, z1^u1^v0)
+	SUB     $1, R4, R4
+	CBNZ    R4, loop
+
+done:
+	VST1 [V3.D2], (R0)
+	RET

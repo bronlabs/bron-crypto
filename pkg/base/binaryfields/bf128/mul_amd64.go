@@ -21,3 +21,17 @@ func mul(out, el, rhs *FieldElement) {
 	}
 	mulGeneric(out, el, rhs)
 }
+
+// sqrNCLMUL sets out to el^(2^n) with PCLMULQDQ, keeping the running value in
+// registers across the n squarings; see mul_amd64.s. out may alias el.
+//
+//go:noescape
+func sqrNCLMUL(out, el *FieldElement, n int)
+
+func sqrN(out, el *FieldElement, n int) {
+	if hasCLMUL {
+		sqrNCLMUL(out, el, n)
+		return
+	}
+	sqrNGeneric(out, el, n)
+}

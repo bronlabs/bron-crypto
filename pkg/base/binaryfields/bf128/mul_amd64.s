@@ -45,3 +45,40 @@ TEXT ·mulCLMUL(SB), NOSPLIT, $0-24
 
 	MOVOU X0, (CX)
 	RET
+
+// func sqrNCLMUL(out, el *FieldElement, n int)
+//
+// out = el^(2^n). A squaring has no cross terms, so each round is two
+// PCLMULQDQs for (el0^2, el1^2) followed by the same three-multiply
+// reduction as above; the running value stays in X0 across the n rounds.
+TEXT ·sqrNCLMUL(SB), NOSPLIT, $0-24
+	MOVQ out+0(FP), CX
+	MOVQ el+8(FP), AX
+	MOVQ n+16(FP), DX
+
+	MOVOU (AX), X0            // X0 = (el0, el1)
+	MOVQ  $0x87, BX
+	MOVQ  BX, X7
+	PSHUFD $0x44, X7, X7      // X7 = (0x87, 0x87)
+	TESTQ DX, DX
+	JZ    done
+
+loop:
+	MOVOU X0, X2
+	PCLMULQDQ $0x00, X0, X0   // X0 = el0^2 = (z0, z1)
+	PCLMULQDQ $0x11, X2, X2   // X2 = el1^2 = (z2, z3)
+	MOVOU X2, X3
+	PCLMULQDQ $0x00, X7, X2   // X2 = z2 * 0x87 = (u0, u1)
+	PCLMULQDQ $0x11, X7, X3   // X3 = z3 * 0x87 = (v0, v1), v1 < 2^7
+	MOVOU X3, X4
+	PCLMULQDQ $0x11, X7, X4   // X4 = v1 * 0x87 = (w0, 0)
+	PSLLO $8, X3              // X3 = (0, v0)
+	PXOR  X2, X0
+	PXOR  X3, X0
+	PXOR  X4, X0              // X0 = (z0^u0^w0, z1^u1^v0)
+	DECQ  DX
+	JNZ   loop
+
+done:
+	MOVOU X0, (CX)
+	RET

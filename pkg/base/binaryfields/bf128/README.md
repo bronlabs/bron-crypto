@@ -62,8 +62,8 @@ components[127]    = 1   (coefficient of X^0)
 | Subtraction | `Sub` | Same as `Add` (char 2) |
 | Negation | `Neg` | Identity function (char 2) |
 | Multiplication | `Mul` | Carry-less multiply instructions when available, else shift-and-XOR; modular reduction |
-| Squaring | `Square` | Via `Mul` |
-| Inversion | `TryInv` | Extended Euclidean algorithm for binary polynomials |
+| Squaring | `Square` | Dedicated squaring: two carry-less multiplies, or bit spreading on the portable path |
+| Inversion | `TryInv` | Fermat, `el^(2^128 − 2)`, by the Itoh–Tsujii addition chain; constant time |
 | Division | `TryDiv` | Multiply by inverse |
 
 Multiplication has two implementations that produce identical results:
@@ -73,7 +73,9 @@ Multiplication has two implementations that produce identical results:
 
 Both paths are constant time: the portable one is branch-free on the operand bits, and the instructions have data-independent latency on mainstream cores (on RISC-V this is the Zkt guarantee).
 
-Inversion uses the binary polynomial extended Euclidean algorithm to find `b` such that `b * el = 1 mod f(X)`.
+Squaring has no cross terms, so `Square` and the repeated squarings inside inversion use a dedicated routine: two carry-less multiplies per squaring on the hardware path, kept in registers across a run of squarings, and bit spreading (bit `j` to bit `2j`) on the portable path.
+
+Inversion computes `el^(2^128 − 2)` with the Itoh–Tsujii addition chain `1, 2, 3, 6, 7, 14, 28, 56, 63, 126, 127` for exponents of the form `2^k − 1`: 127 squarings and 10 multiplications. Every step is branch-free, so inversion runs in constant time on both paths; only the rejection of zero branches on the operand.
 
 ## Usage
 

@@ -10,3 +10,7 @@ const hasCLMUL = false
 func mul(out, el, rhs *FieldElement) {
 	mulGeneric(out, el, rhs)
 }
+
+func sqrN(out, el *FieldElement, n int) {
+	sqrNGeneric(out, el, n)
+}
