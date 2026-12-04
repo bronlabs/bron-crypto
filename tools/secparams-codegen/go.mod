@@ -1,6 +1,6 @@
 module github.com/bronlabs/bron-crypto/tools/secparams-codegen
 
-go 1.27
+go 1.27.4
 
 require github.com/testcontainers/testcontainers-go v0.44.0
 
