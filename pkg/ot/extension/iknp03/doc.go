@@ -2,9 +2,8 @@
 // Petrank, "Extending Oblivious Transfers Efficiently" (CRYPTO 2003), in its
 // correlated form: from κ base OTs with 128-bit messages it produces, per
 // extension, l correlated OTs where the sender holds (q_j, Δ) and the receiver
-// holds q_j ⊕ x_j·Δ for its choice bit x_j. The rows q_j and Δ are κ bits long,
-// so κ is fixed by the output message type M: 128 base OTs for Message128,
-// 256 for Message256.
+// holds q_j ⊕ x_j·Δ for its choice bit x_j. The rows q_j and Δ are blocks of
+// κ = 128 bits, so there are 128 base OTs.
 //
 // SECURITY: THIS IS A SEMI-HONEST PROTOCOL. It realises the correlated OT with
 // errors functionality F_COTe (Keller, Orsini and Scholl, "Actively Secure OT

@@ -17,8 +17,8 @@ transformations of MR19, Section 3.
 ## Protocol
 
 The batch is parameterised by the number of OTs L, a positive multiple of 8 at most
-`MaxBatch` = 2¹⁶, and by the message type M of `ot` (`Message128` or `Message256`),
-which fixes the message length K. Both parties share a prime-order group G with
+`MaxBatch` = 2¹⁶; the message length K is that of an `ot.Block`, 128 bits. Both
+parties share a prime-order group G with
 generator G and scalar field $Z_q$.
 
 ```
@@ -59,7 +59,9 @@ for i in [L], j in {0,1}:                         for i in [L]:
   and a salt extracted from the session transcript after $m_S$ and all $φ_i$ are bound
   to it, so every key is also bound to the whole exchange.
 - **Messages.** `SenderRound1P2P` carries $m_S$; `ReceiverRound1P2P` carries
-  $φ_1..φ_L$. Both validate their origin and their contents: group elements are
+  $φ_1..φ_L$. Both validate their contents, and their origin when the session runner
+  calls `Validate` with the sender's identity (`network.ValidateIncomingMessages`);
+  the rounds re-validate the contents only. Group elements are
   decoded into the prime-order group, and the identity is rejected everywhere, for
   $m_S$, for both POPF elements and for every POPF evaluation, since an identity would
   make the corresponding key derivable by anyone. A POPF that passes validation but
@@ -67,9 +69,9 @@ for i in [L], j in {0,1}:                         for i in [L]:
 
 ### Outputs
 
-The sender obtains a `ot.SenderOutput[M]` with both messages of every OT, the
-receiver a `ot.ReceiverOutput[M]` with its choice bits and chosen messages. Messages
-are K-bit strings derived by HKDF, not group elements, so they can be used directly as
+The sender obtains a `ot.SenderOutput` with both messages of every OT, the
+receiver a `ot.ReceiverOutput` with its choice bits and chosen messages. Messages
+are blocks derived by HKDF, not group elements, so they can be used directly as
 PRG seeds by the extensions.
 
 ## Differences from the papers
@@ -81,7 +83,10 @@ PRG seeds by the extensions.
   an injective, fixed-length encoding of $i‖j$.
 - Identity elements are rejected where the papers sample or accept them, which changes
   the distributions by $1/|G|$.
-- Aborts caused by the receiver's message are identifiable and attributed to it.
+- Aborts caused by the receiver's message are identifiable and attributed to it: a
+  message that fails validation is tagged by the session runner
+  (`network.ValidateIncomingMessages`), a POPF that evaluates to the identity by the
+  sender itself.
 
 ## References
 <!-- paper[MRR21]: docs/papers/2021-682_20210525_203843.pdf [Figures 3, 6; Sections 4.1, 4.3, 5.3, 6; Theorems 9, 11, 14; Definitions 3, 4, 21] -->

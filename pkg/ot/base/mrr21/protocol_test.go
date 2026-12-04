@@ -34,27 +34,27 @@ func twoPartyContexts(tb testing.TB, prng io.Reader) map[sharing.ID]*session.Con
 func TestHappyPath(t *testing.T) {
 	t.Parallel()
 
-	t.Run("k256, 128-bit messages", func(t *testing.T) {
+	t.Run("k256", func(t *testing.T) {
 		t.Parallel()
-		testHappyPath[ot.Message128](t, k256.NewCurve(), 256)
+		testHappyPath(t, k256.NewCurve(), 256)
 	})
-	t.Run("p256, 256-bit messages", func(t *testing.T) {
+	t.Run("p256", func(t *testing.T) {
 		t.Parallel()
-		testHappyPath[ot.Message256](t, p256.NewCurve(), 128)
+		testHappyPath(t, p256.NewCurve(), 128)
 	})
-	t.Run("edwards25519 prime subgroup, 128-bit messages", func(t *testing.T) {
+	t.Run("edwards25519 prime subgroup", func(t *testing.T) {
 		t.Parallel()
-		testHappyPath[ot.Message128](t, edwards25519.NewPrimeSubGroup(), 128)
+		testHappyPath(t, edwards25519.NewPrimeSubGroup(), 128)
 	})
 }
 
-func testHappyPath[M ot.Message, G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]](tb testing.TB, group algebra.PrimeGroup[G, S], l int) {
+func testHappyPath[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]](tb testing.TB, group algebra.PrimeGroup[G, S], l int) {
 	tb.Helper()
 	prng := pcg.NewRandomised()
 	ctxs := twoPartyContexts(tb, prng)
-	sender, err := mrr21.NewSender[M](ctxs[senderID], group, l, prng)
+	sender, err := mrr21.NewSender(ctxs[senderID], group, l, prng)
 	require.NoError(tb, err)
-	receiver, err := mrr21.NewReceiver[M](ctxs[receiverID], group, l, prng)
+	receiver, err := mrr21.NewReceiver(ctxs[receiverID], group, l, prng)
 	require.NoError(tb, err)
 
 	choices := make(ot.Choices, l/8)
@@ -99,10 +99,10 @@ func testHappyPath[M ot.Message, G algebra.PrimeGroupElement[G, S], S algebra.Pr
 }
 
 type (
-	k256Sender          = mrr21.Sender[ot.Message128, *k256.Point, *k256.Scalar]
-	k256Receiver        = mrr21.Receiver[ot.Message128, *k256.Point, *k256.Scalar]
-	k256SenderRound1    = mrr21.SenderRound1P2P[ot.Message128, *k256.Point, *k256.Scalar]
-	k256ReceiverRound1  = mrr21.ReceiverRound1P2P[ot.Message128, *k256.Point, *k256.Scalar]
+	k256Sender          = mrr21.Sender[*k256.Point, *k256.Scalar]
+	k256Receiver        = mrr21.Receiver[*k256.Point, *k256.Scalar]
+	k256SenderRound1    = mrr21.SenderRound1P2P[*k256.Point, *k256.Scalar]
+	k256ReceiverRound1  = mrr21.ReceiverRound1P2P[*k256.Point, *k256.Scalar]
 	k256MasnyRindalPopf = mrr21.MasnyRindalPopf[*k256.Point, *k256.Scalar]
 )
 
@@ -115,9 +115,9 @@ func TestMRR21_RoundOrderAndValidation(t *testing.T) {
 		tb.Helper()
 		prng := pcg.NewRandomised()
 		ctxs := twoPartyContexts(tb, prng)
-		sender, err := mrr21.NewSender[ot.Message128](ctxs[senderID], curve, l, prng)
+		sender, err := mrr21.NewSender(ctxs[senderID], curve, l, prng)
 		require.NoError(tb, err)
-		receiver, err := mrr21.NewReceiver[ot.Message128](ctxs[receiverID], curve, l, prng)
+		receiver, err := mrr21.NewReceiver(ctxs[receiverID], curve, l, prng)
 		require.NoError(tb, err)
 		return sender, receiver, prng
 	}
@@ -153,13 +153,13 @@ func TestMRR21_RoundOrderAndValidation(t *testing.T) {
 		const maxBatch = 1 << 16
 		prng := pcg.NewRandomised()
 		ctxs := twoPartyContexts(t, prng)
-		_, err := mrr21.NewSender[ot.Message128](ctxs[senderID], curve, maxBatch, prng)
+		_, err := mrr21.NewSender(ctxs[senderID], curve, maxBatch, prng)
 		require.NoError(t, err)
-		_, err = mrr21.NewReceiver[ot.Message128](ctxs[receiverID], curve, maxBatch, prng)
+		_, err = mrr21.NewReceiver(ctxs[receiverID], curve, maxBatch, prng)
 		require.NoError(t, err)
-		_, err = mrr21.NewSender[ot.Message128](ctxs[senderID], curve, maxBatch+8, prng)
+		_, err = mrr21.NewSender(ctxs[senderID], curve, maxBatch+8, prng)
 		require.ErrorIs(t, err, ot.ErrInvalidArgument)
-		_, err = mrr21.NewReceiver[ot.Message128](ctxs[receiverID], curve, maxBatch+8, prng)
+		_, err = mrr21.NewReceiver(ctxs[receiverID], curve, maxBatch+8, prng)
 		require.ErrorIs(t, err, ot.ErrInvalidArgument)
 	})
 

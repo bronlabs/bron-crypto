@@ -1,11 +1,10 @@
 package iknp03
 
 import (
-	"crypto/subtle"
+	"encoding/binary"
 
 	"github.com/bronlabs/errs-go/errs"
 
-	"github.com/bronlabs/bron-crypto/pkg/base/utils/sliceutils"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/session"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing"
 	"github.com/bronlabs/bron-crypto/pkg/ot"
@@ -15,19 +14,18 @@ import (
 // only (see the package documentation). It plays the base-OT receiver: its
 // base-OT choice bits are the correlation Δ of every extension, and its chosen
 // seeds are expanded by one PRG each for the life of the Sender. Δ and the
-// seeds must stay secret; Δ is the same for all extensions by design. M is the
-// type of the output rows and of Δ, and fixes κ.
-type Sender[M ot.Message] struct {
+// seeds must stay secret; Δ is the same for all extensions by design.
+type Sender struct {
 	ctx       *session.Context
 	copartyID sharing.ID
-	delta     M
+	delta     ot.Block
 	prgs      []*PRG
 }
 
 // NewSender builds a sender from the output of κ base OTs run with the roles
-// reversed: baseOTReceiverOutput must hold exactly κ = MessageBitLen[M] chosen
+// reversed: baseOTReceiverOutput must hold exactly κ = BlockBits chosen
 // seeds and the κ choice bits that become Δ.
-func NewSender[M ot.Message](ctx *session.Context, baseOTReceiverOutput *ot.ReceiverOutput[Seed]) (*Sender[M], error) {
+func NewSender(ctx *session.Context, baseOTReceiverOutput *ot.ReceiverOutput) (*Sender, error) {
 	copartyID, err := validateSession(ctx)
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("cannot create IKNP03 sender")
@@ -35,7 +33,7 @@ func NewSender[M ot.Message](ctx *session.Context, baseOTReceiverOutput *ot.Rece
 	if baseOTReceiverOutput == nil {
 		return nil, ot.ErrInvalidArgument.WithMessage("base OT receiver output must not be nil")
 	}
-	if err := validateBaseCount[M](baseOTReceiverOutput.InferredL()); err != nil {
+	if err := validateBaseCount(baseOTReceiverOutput.InferredL()); err != nil {
 		return nil, errs.Wrap(err).WithMessage("cannot create IKNP03 sender")
 	}
 
@@ -48,11 +46,13 @@ func NewSender[M ot.Message](ctx *session.Context, baseOTReceiverOutput *ot.Rece
 			return nil, errs.Wrap(err).WithMessage("cannot seed PRG of base OT %d", i)
 		}
 	}
-	var delta M
-	copy(ot.MessageAsSlice(&delta), choices)
+	var delta ot.Block
+	if err := delta.SetBytes(choices); err != nil {
+		return nil, errs.Wrap(err).WithMessage("cannot build Δ from the base-OT choice bits")
+	}
 
 	ctx.Transcript().AppendDomainSeparator(protocolDomainSeparator)
-	return &Sender[M]{
+	return &Sender{
 		ctx:       ctx,
 		copartyID: copartyID,
 		delta:     delta,
@@ -65,7 +65,7 @@ func NewSender[M ot.Message](ctx *session.Context, baseOTReceiverOutput *ot.Rece
 // which equals t_i⁰ ⊕ Δ_i·x; the transposed columns q_j = t_j ⊕ x_j·Δ, with Δ,
 // are the correlated output. The untransposed columns q are returned as well,
 // for consistency checks built on top.
-func (s *Sender[M]) Extend(extend *RoundExtendP2P[M]) (*ot.SenderCorrelatedOutput[M], [][]byte, error) {
+func (s *Sender) Extend(extend *RoundExtendP2P) (*ot.SenderCorrelatedOutput, [][]byte, error) {
 	if extend == nil {
 		return nil, nil, ot.ErrInvalidArgument.WithMessage("extend message must not be nil")
 	}
@@ -81,13 +81,24 @@ func (s *Sender[M]) Extend(extend *RoundExtendP2P[M]) (*ot.SenderCorrelatedOutpu
 		if _, err := s.prgs[i].Read(ti); err != nil {
 			return nil, nil, errs.Wrap(err).WithMessage("cannot expand seed of base OT %d", i)
 		}
-		mask := -((s.delta[i/8] >> (i % 8)) & 0b1)
-		qi := sliceutils.Map(extend.U[i], func(b byte) byte { return b & mask })
-		subtle.XORBytes(qi, qi, ti)
-		q[i] = qi
+		// q_i = Δ_i·u_i ⊕ t_i, computed in place into the PRG buffer. The
+		// choice bit enters only through the mask, so it selects no branch
+		// and the timing does not depend on Δ. The loop walks the column
+		// eight bytes at a time: AND and XOR act on every bit independently,
+		// so the byte order of the word is immaterial as long as the load and
+		// the store agree, and the little-endian accessors compile to a plain
+		// 64-bit load and store on amd64, arm64 and riscv64 where big-endian
+		// ones would add a byte swap. The stride is safe because Validate has
+		// checked that every column is l/8 bytes with l a multiple of 128.
+		mask := -uint64((s.delta[i/8] >> (i % 8)) & 0b1)
+		ui := extend.U[i]
+		for j := 0; j < len(ti); j += 8 {
+			binary.LittleEndian.PutUint64(ti[j:], binary.LittleEndian.Uint64(ti[j:])^(binary.LittleEndian.Uint64(ui[j:])&mask))
+		}
+		q[i] = ti
 	}
 
-	output, err := ot.NewSenderCorrelatedOutput(transposeColumns[M](q), s.delta)
+	output, err := ot.NewSenderCorrelatedOutput(transposeColumns(q), s.delta)
 	if err != nil {
 		return nil, nil, errs.Wrap(err).WithMessage("cannot build sender output")
 	}

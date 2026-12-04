@@ -34,9 +34,9 @@ const kaKeyLabel = "BRON_CRYPTO-MRR21-TAGGED_ECDHKA-"
 // validated element of the prime-order group and not the identity, because
 // the identity yields a shared point known to everyone. Constant-time
 // behaviour in local relies on the group's ScalarOp implementation. The key
-// length is that of the message type M.
-func deriveKey[M ot.Message, G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]](tag []byte, local S, remote G, salt []byte) (M, error) {
-	var key M
+// is one block.
+func deriveKey[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]](tag []byte, local S, remote G, salt []byte) (ot.Block, error) {
+	var key ot.Block
 	if utils.IsNil(local) {
 		return key, ot.ErrInvalidArgument.WithMessage("local exponent must not be nil")
 	}
@@ -55,11 +55,11 @@ func deriveKey[M ot.Message, G algebra.PrimeGroupElement[G, S], S algebra.PrimeF
 		return key, ot.ErrInvalidArgument.WithMessage("shared point is the identity")
 	}
 	info := string(slices.Concat([]byte(kaKeyLabel), tag))
-	raw, err := hkdf.Key(sha256.New, shared.Bytes(), salt, info, len(key))
+	raw, err := hkdf.Key(sha256.New, shared.Bytes(), salt, info, ot.BlockBytes)
 	if err != nil {
-		return key, errs.Wrap(err).WithMessage("cannot derive key of %d bits with HKDF", ot.MessageBitLen[M]())
+		return key, errs.Wrap(err).WithMessage("cannot derive key of %d bits with HKDF", ot.BlockBits)
 	}
-	copy(ot.MessageAsSlice(&key), raw)
+	copy(key[:], raw)
 	return key, nil
 }
 

@@ -1,11 +1,5 @@
 package softspoken
 
-import "github.com/bronlabs/bron-crypto/pkg/ot"
-
-// Message is the type of the output messages: κ = 128 bits, which fixes the
-// number of base OTs and the row width as well.
-type Message = ot.Message128
-
 const (
 	// protocolDomainSeparator is appended to the session transcript when a
 	// participant is created, after the IKNP03 one.

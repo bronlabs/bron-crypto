@@ -23,13 +23,13 @@ var benchBatches = []int{128, 1024}
 // the transcript; their cost is small compared to the curve arithmetic.
 func BenchmarkMRR21(b *testing.B) {
 	for _, l := range benchBatches {
-		b.Run(fmt.Sprintf("k256/L=%d/K=%d", l, ot.MessageBitLen[ot.Message128]()), func(b *testing.B) {
-			benchmarkMRR21[ot.Message128](b, k256.NewCurve(), l)
+		b.Run(fmt.Sprintf("k256/L=%d/K=%d", l, ot.BlockBits), func(b *testing.B) {
+			benchmarkMRR21(b, k256.NewCurve(), l)
 		})
 	}
 }
 
-func benchmarkMRR21[M ot.Message, G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]](b *testing.B, group algebra.PrimeGroup[G, S], l int) {
+func benchmarkMRR21[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]](b *testing.B, group algebra.PrimeGroup[G, S], l int) {
 	b.Helper()
 	prng := pcg.NewRandomised()
 	choices := make(ot.Choices, l/8)
@@ -38,9 +38,9 @@ func benchmarkMRR21[M ot.Message, G algebra.PrimeGroupElement[G, S], S algebra.P
 
 	for b.Loop() {
 		ctxs := twoPartyContexts(b, prng)
-		sender, err := mrr21.NewSender[M](ctxs[senderID], group, l, prng)
+		sender, err := mrr21.NewSender(ctxs[senderID], group, l, prng)
 		require.NoError(b, err)
-		receiver, err := mrr21.NewReceiver[M](ctxs[receiverID], group, l, prng)
+		receiver, err := mrr21.NewReceiver(ctxs[receiverID], group, l, prng)
 		require.NoError(b, err)
 
 		senderMsg, err := sender.Round1()

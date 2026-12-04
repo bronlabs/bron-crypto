@@ -10,9 +10,12 @@
 // where ℓ' = ℓ + sigma, tⁱ are the receiver's columns t_i⁰ and qⁱ = tⁱ + Δ_i·x
 // the sender's. The check applies a linear hash R to every column: the
 // receiver sends Ũ = R·U = x̄ and Ṽ = R·V = (t̄¹, …, t̄^κ), and the sender
-// verifies R·W = Ṽ + Ũ·Δ, that is q̄ⁱ = t̄ⁱ + Δ_i·x̄ for every i. Any lie of the
-// receiver about x in some column then fails with probability 1 − ε, and the
-// extra sigma rows of x are discarded afterwards so that x̄ reveals nothing
+// verifies R·W = Ṽ + Ũ·Δ, that is q̄ⁱ = t̄ⁱ + Δ_i·x̄ for every i. A receiver that
+// lies about x in a column passes only by guessing Δ_i for that column, so k
+// lies pass with probability 2^-k and then reveal those k bits of Δ (the
+// selective-failure leakage of KOS15 Section 3.1 and Roy's Section 4); every
+// other deviation fails with probability 1 − ε. The extra sigma rows of x are
+// discarded afterwards so that x̄ reveals nothing
 // about the first ℓ choice bits (Roy's Definition 4.1, F_2^ℓ-hiding).
 //
 // R is the hash KOS15 give for Figure 10,
@@ -41,51 +44,46 @@ package softspoken
 import (
 	"github.com/bronlabs/errs-go/errs"
 
-	"github.com/bronlabs/bron-crypto/pkg/base/binaryfields/bf128"
+	bf128Impl "github.com/bronlabs/bron-crypto/pkg/base/binaryfields/bf128/impl"
 	"github.com/bronlabs/bron-crypto/pkg/ot"
 	"github.com/bronlabs/bron-crypto/pkg/transcripts"
 )
 
-// toBlocks splits an ℓ'-bit packed vector into its ℓ'/sigma blocks as elements
-// of F_{2^sigma}, the v̂_1..v̂_{m+1} of the file comment; the same F_2-linear map
-// is applied to x, tⁱ and qⁱ, so the correlation qⁱ = tⁱ ⊕ Δ_i·x carries over
-// to the blocks and to the hash sums.
-func toBlocks(packed []byte) ([]*bf128.FieldElement, error) {
-	if len(packed)%sigmaBytes != 0 {
-		return nil, ot.ErrInvalidArgument.WithMessage("vector of %d bits is not a multiple of %d", len(packed)*8, sigma)
+// toBlocks reads an ℓ'-bit packed vector as its ℓ'/sigma blocks into dst, as
+// elements of F_{2^sigma} in the little-endian encoding of bf128/impl, the
+// v̂_1..v̂_{m+1} of the file comment; the same F_2-linear map is applied to x,
+// tⁱ and qⁱ, so the correlation qⁱ = tⁱ ⊕ Δ_i·x carries over to the blocks and
+// to the hash sums. dst must hold exactly len(packed)/sigmaBytes elements, so
+// that a scratch slice can be reused across columns without allocating.
+func toBlocks(dst []bf128Impl.Element, packed []byte) error {
+	if len(packed) != len(dst)*sigmaBytes {
+		return ot.ErrInvalidArgument.WithMessage("vector of %d bits does not fill %d blocks of %d bits", len(packed)*8, len(dst), sigma)
 	}
-	field := bf128.NewField()
-	blocks := make([]*bf128.FieldElement, len(packed)/sigmaBytes)
-	for j := range blocks {
-		block, err := field.FromBytes(packed[j*sigmaBytes : (j+1)*sigmaBytes])
-		if err != nil {
-			return nil, errs.Wrap(err).WithMessage("cannot read block %d", j)
-		}
-		blocks[j] = block
+	for j := range dst {
+		dst[j].SetBytes(packed[j*sigmaBytes : (j+1)*sigmaBytes])
 	}
-	return blocks, nil
+	return nil
 }
 
-// universalHash is the linear hash R of Roy's Figure 9 in KOS15's instantiation,
-// h_χ(v̂) = Σ_{j<m} v̂_j·χ_j + v̂_m over F_{2^sigma} with zero-based blocks, applied
-// to one column: to x for Ũ and to each tⁱ or qⁱ for Ṽ and R·W.
-func universalHash(chi, blocks []*bf128.FieldElement) (*bf128.FieldElement, error) {
+// universalHash sets out to the linear hash R of Roy's Figure 9 in KOS15's
+// instantiation, h_χ(v̂) = Σ_{j<m} v̂_j·χ_j + v̂_m over F_{2^sigma} with zero-based
+// blocks, applied to one column: to x for Ũ and to each tⁱ or qⁱ for Ṽ and
+// R·W. The sum is one dot product with a single reduction.
+func universalHash(out *bf128Impl.Element, chi, blocks []bf128Impl.Element) error {
 	m := len(chi)
 	if len(blocks) != m+1 {
-		return nil, ot.ErrInvalidArgument.WithMessage("vector has %d blocks, expected %d", len(blocks), m+1)
+		return ot.ErrInvalidArgument.WithMessage("vector has %d blocks, expected %d", len(blocks), m+1)
 	}
-	acc := blocks[m]
-	for j := range m {
-		acc = acc.Add(blocks[j].Mul(chi[j]))
-	}
-	return acc, nil
+	bf128Impl.DotProduct(out, blocks[:m], chi)
+	out.Add(out, &blocks[m])
+	return nil
 }
 
 // extractChallenge derives the m challenge elements χ_1..χ_m, the seed of R,
 // from the transcript, which at this point binds the IKNP columns u_1..u_κ;
 // this is the Fiat–Shamir step of DKLs23 Section 5.1 in place of the message in
 // which the papers' Δ-holder sends χ.
-func extractChallenge(transcript transcripts.Transcript, m int) ([]*bf128.FieldElement, error) {
+func extractChallenge(transcript transcripts.Transcript, m int) ([]bf128Impl.Element, error) {
 	if m <= 0 {
 		return nil, ot.ErrInvalidArgument.WithMessage("challenge length must be positive, got %d", m)
 	}
@@ -93,19 +91,19 @@ func extractChallenge(transcript transcripts.Transcript, m int) ([]*bf128.FieldE
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("cannot extract the challenge from the transcript")
 	}
-	chi, err := toBlocks(raw)
-	if err != nil {
+	chi := make([]bf128Impl.Element, m)
+	if err := toBlocks(chi, raw); err != nil {
 		return nil, errs.Wrap(err).WithMessage("cannot parse the challenge")
 	}
 	return chi, nil
 }
 
 // appendResponse binds the receiver's check responses to the transcript.
-func appendResponse(transcript transcripts.Transcript, x *bf128.FieldElement, t []*bf128.FieldElement) {
+func appendResponse(transcript transcripts.Transcript, x *bf128Impl.Element, t []bf128Impl.Element) {
 	payload := make([][]byte, 0, len(t)+1)
 	payload = append(payload, x.Bytes())
-	for _, ti := range t {
-		payload = append(payload, ti.Bytes())
+	for i := range t {
+		payload = append(payload, t[i].Bytes())
 	}
 	transcript.AppendBytes(responseLabel, payload...)
 }

@@ -11,7 +11,6 @@ import (
 	"github.com/bronlabs/bron-crypto/pkg/mpc/session"
 	"github.com/bronlabs/bron-crypto/pkg/network"
 	"github.com/bronlabs/bron-crypto/pkg/ot"
-	"github.com/bronlabs/bron-crypto/pkg/ot/extension/iknp03"
 	"github.com/bronlabs/bron-crypto/pkg/ot/extension/softspoken"
 )
 
@@ -21,7 +20,7 @@ const sigma = 128
 // Alice is the party with input a ∈ Z_q^ℓ; she is the OT-extension sender and
 // therefore holds the base-OT receiver output.
 type Alice[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]] struct {
-	core   *rvole.Alice[softspoken.Message, P, B, S]
+	core   *rvole.Alice[P, B, S]
 	sender *softspoken.Sender
 	round  network.Round
 }
@@ -29,7 +28,7 @@ type Alice[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.Pr
 // Bob is the party that receives a random b; he is the OT-extension receiver
 // and therefore holds the base-OT sender output.
 type Bob[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]] struct {
-	core     *rvole.Bob[softspoken.Message, P, B, S]
+	core     *rvole.Bob[P, B, S]
 	receiver *softspoken.Receiver
 	round    network.Round
 }
@@ -38,8 +37,8 @@ type Bob[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.Prim
 // seeds and their choice bits, see softspoken.NewSender) and a cryptographic
 // prng for the masking column. The gadget vector depends on the session
 // identifier only; the extension is set up afterwards on the same session.
-func NewAlice[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]](ctx *session.Context, suite *rvole.Suite[P, B, S], baseOTReceiverOutput *ot.ReceiverOutput[iknp03.Seed], prng io.Reader) (*Alice[P, B, S], error) {
-	core, err := rvole.NewAlice[softspoken.Message](ctx, suite, prng)
+func NewAlice[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]](ctx *session.Context, suite *rvole.Suite[P, B, S], baseOTReceiverOutput *ot.ReceiverOutput, prng io.Reader) (*Alice[P, B, S], error) {
+	core, err := rvole.NewAlice(ctx, suite, prng)
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("cannot create Alice")
 	}
@@ -52,8 +51,8 @@ func NewAlice[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra
 
 // NewBob builds Bob from the base-OT sender output (κ pairs of 128-bit seeds,
 // see softspoken.NewReceiver) and a cryptographic prng for the choice bits.
-func NewBob[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]](ctx *session.Context, suite *rvole.Suite[P, B, S], baseOTSenderOutput *ot.SenderOutput[iknp03.Seed], prng io.Reader) (*Bob[P, B, S], error) {
-	core, err := rvole.NewBob[softspoken.Message](ctx, suite, prng)
+func NewBob[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]](ctx *session.Context, suite *rvole.Suite[P, B, S], baseOTSenderOutput *ot.SenderOutput, prng io.Reader) (*Bob[P, B, S], error) {
+	core, err := rvole.NewBob(ctx, suite, prng)
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("cannot create Bob")
 	}

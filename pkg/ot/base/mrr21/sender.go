@@ -17,7 +17,7 @@ import (
 // messages of every OT from the receiver's programmed POPFs. Because the
 // receiver's key-agreement message does not depend on m_S, both parties run
 // their round 1 simultaneously and the protocol takes a single round trip.
-type Sender[M ot.Message, G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]] struct {
+type Sender[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]] struct {
 	participant[G, S]
 
 	state senderState[G, S]
@@ -31,24 +31,24 @@ type senderState[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[
 	a S
 }
 
-// NewSender constructs a sender for a batch of L OTs with messages of type M
+// NewSender constructs a sender for a batch of L OTs with block messages
 // over group, in the two-party session ctx, drawing its secret exponent from
 // prng. It validates its inputs through newParticipant and starts at round 1.
-func NewSender[M ot.Message, G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]](ctx *session.Context, group algebra.PrimeGroup[G, S], l int, prng io.Reader) (*Sender[M, G, S], error) {
+func NewSender[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]](ctx *session.Context, group algebra.PrimeGroup[G, S], l int, prng io.Reader) (*Sender[G, S], error) {
 	p, err := newParticipant(ctx, group, l, prng)
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("cannot create OT sender")
 	}
-	appendDomainSeparator[M](ctx, l)
+	appendDomainSeparator(ctx, l)
 
-	return &Sender[M, G, S]{
+	return &Sender[G, S]{
 		participant: p,
 		state:       senderState[G, S]{round: 1}, //nolint:exhaustruct // a is sampled in round 1
 	}, nil
 }
 
 // Round1 samples the secret exponent a and returns m_S = a·G.
-func (s *Sender[M, G, S]) Round1() (*SenderRound1P2P[M, G, S], error) {
+func (s *Sender[G, S]) Round1() (*SenderRound1P2P[G, S], error) {
 	if s.state.round != 1 {
 		return nil, ot.ErrRound.WithMessage("running round 1 but sender expected round %d", s.state.round)
 	}
@@ -66,14 +66,14 @@ func (s *Sender[M, G, S]) Round1() (*SenderRound1P2P[M, G, S], error) {
 	s.state.a = a
 	s.participant.state.ms = ms
 	s.state.round.IncrementBy(1)
-	return &SenderRound1P2P[M, G, S]{Ms: ms}, nil
+	return &SenderRound1P2P[G, S]{Ms: ms}, nil
 }
 
 // Round2 validates the receiver's POPFs, binds the exchange to the transcript
 // and derives, for every OT i and branch j, r_{i,j} = KA.key1(a, Eval(φ_i, j),
 // i ‖ j). A POPF whose evaluation is the identity, which only the receiver can
 // arrange, aborts the whole batch with an identifiable abort attributed to it.
-func (s *Sender[M, G, S]) Round2(r1 *ReceiverRound1P2P[M, G, S]) (*ot.SenderOutput[M], error) {
+func (s *Sender[G, S]) Round2(r1 *ReceiverRound1P2P[G, S]) (*ot.SenderOutput, error) {
 	if s.state.round != 2 {
 		return nil, ot.ErrRound.WithMessage("running round 2 but sender expected round %d", s.state.round)
 	}
@@ -91,14 +91,14 @@ func (s *Sender[M, G, S]) Round2(r1 *ReceiverRound1P2P[M, G, S]) (*ot.SenderOutp
 		return nil, errs.Wrap(err).WithMessage("round 2")
 	}
 
-	messages := make([][2]M, s.l)
+	messages := make([][2]ot.Block, s.l)
 	for i := range s.l {
 		for c := range byte(2) {
 			y, err := s.participant.state.phi[i].Eval(c)
 			if err != nil {
 				return nil, errs.Join(base.ErrAbort, errs.Wrap(err)).WithTag(base.IdentifiableAbortPartyIDTag, s.copartyID).WithMessage("POPF %d is malformed on branch %d", i, c)
 			}
-			messages[i][c], err = deriveKey[M](deriveKeyAgreementTag(i, c), s.state.a, y, salt)
+			messages[i][c], err = deriveKey(deriveKeyAgreementTag(i, c), s.state.a, y, salt)
 			if err != nil {
 				return nil, errs.Wrap(err).WithMessage("cannot derive message %d of OT %d", c, i)
 			}

@@ -8,7 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bronlabs/bron-crypto/pkg/base"
-	"github.com/bronlabs/bron-crypto/pkg/base/binaryfields/bf128"
+	bf128Impl "github.com/bronlabs/bron-crypto/pkg/base/binaryfields/bf128/impl"
+	"github.com/bronlabs/bron-crypto/pkg/base/ct"
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/k256"
 	"github.com/bronlabs/bron-crypto/pkg/base/datastructures/hashset"
 	"github.com/bronlabs/bron-crypto/pkg/base/prng/pcg"
@@ -44,23 +45,23 @@ func randomBytes(tb testing.TB, prng io.Reader, n int) []byte {
 	return out
 }
 
-func randomSeed(tb testing.TB, prng io.Reader) iknp03.Seed {
+func randomSeed(tb testing.TB, prng io.Reader) ot.Block {
 	tb.Helper()
-	var seed iknp03.Seed
-	_, err := io.ReadFull(prng, ot.MessageAsSlice(&seed))
+	var seed ot.Block
+	_, err := io.ReadFull(prng, seed[:])
 	require.NoError(tb, err)
 	return seed
 }
 
 // syntheticBaseOTs fabricates the outputs of k base OTs with the roles
 // reversed, as in the IKNP03 tests.
-func syntheticBaseOTs(tb testing.TB, prng io.Reader, k int) (*ot.ReceiverOutput[iknp03.Seed], *ot.SenderOutput[iknp03.Seed]) {
+func syntheticBaseOTs(tb testing.TB, prng io.Reader, k int) (*ot.ReceiverOutput, *ot.SenderOutput) {
 	tb.Helper()
-	pairs := make([][2]iknp03.Seed, k)
-	chosen := make([]iknp03.Seed, k)
+	pairs := make([][2]ot.Block, k)
+	chosen := make([]ot.Block, k)
 	delta := randomBytes(tb, prng, k/8)
 	for i := range k {
-		pairs[i] = [2]iknp03.Seed{randomSeed(tb, prng), randomSeed(tb, prng)}
+		pairs[i] = [2]ot.Block{randomSeed(tb, prng), randomSeed(tb, prng)}
 		chosen[i] = pairs[i][(delta[i/8]>>(i%8))&0b1]
 	}
 	baseReceiverOut, err := ot.NewReceiverOutput(delta, chosen)
@@ -87,7 +88,7 @@ func bit(packed []byte, i int) byte { return (packed[i/8] >> (i % 8)) & 0b1 }
 
 // checkRandomOT verifies the random OT relation: the receiver holds exactly the
 // sender's message selected by its choice bit, for every OT.
-func checkRandomOT(tb testing.TB, l int, senderOut *ot.SenderOutput[softspoken.Message], receiverOut *ot.ReceiverOutput[softspoken.Message]) {
+func checkRandomOT(tb testing.TB, l int, senderOut *ot.SenderOutput, receiverOut *ot.ReceiverOutput) {
 	tb.Helper()
 	require.Equal(tb, l, senderOut.InferredL())
 	require.Equal(tb, l, receiverOut.InferredL())
@@ -115,7 +116,7 @@ func TestExtend_SyntheticBaseOTs(t *testing.T) {
 	t.Parallel()
 	ctxs, s, r := fixture(t)
 
-	var previous *ot.SenderOutput[softspoken.Message]
+	var previous *ot.SenderOutput
 	for _, l := range []int{512, 128} {
 		receiverOut, extend, err := r.Extend(l)
 		require.NoError(t, err)
@@ -136,9 +137,9 @@ func TestExtend_OnMRR21BaseOTs(t *testing.T) {
 	ctxs := twoPartyContexts(t, prng)
 	curve := k256.NewCurve()
 
-	baseReceiver, err := mrr21.NewReceiver[iknp03.Seed](ctxs[extSenderID], curve, kappa, prng)
+	baseReceiver, err := mrr21.NewReceiver(ctxs[extSenderID], curve, kappa, prng)
 	require.NoError(t, err)
-	baseSender, err := mrr21.NewSender[iknp03.Seed](ctxs[extReceiverID], curve, kappa, prng)
+	baseSender, err := mrr21.NewSender(ctxs[extReceiverID], curve, kappa, prng)
 	require.NoError(t, err)
 	baseSenderMsg, err := baseSender.Round1()
 	require.NoError(t, err)
@@ -173,12 +174,12 @@ func TestOneRoundTripFlow(t *testing.T) {
 	curve := k256.NewCurve()
 	const l = 512
 
-	baseReceiver, err := mrr21.NewReceiver[iknp03.Seed](ctxs[extSenderID], curve, kappa, prng)
+	baseReceiver, err := mrr21.NewReceiver(ctxs[extSenderID], curve, kappa, prng)
 	require.NoError(t, err)
 	phis, err := baseReceiver.Round1(randomBytes(t, prng, kappa/8))
 	require.NoError(t, err)
 
-	baseSender, err := mrr21.NewSender[iknp03.Seed](ctxs[extReceiverID], curve, kappa, prng)
+	baseSender, err := mrr21.NewSender(ctxs[extReceiverID], curve, kappa, prng)
 	require.NoError(t, err)
 	ms, err := baseSender.Round1()
 	require.NoError(t, err)
@@ -202,11 +203,12 @@ func TestOneRoundTripFlow(t *testing.T) {
 
 func TestConsistencyCheckRejectsTampering(t *testing.T) {
 	t.Parallel()
-	one := bf128.NewField().One()
+	var one bf128Impl.Element
+	one.SetOne()
 
 	for name, tamper := range map[string]func(*message){
-		"x response": func(m *message) { m.XResponse = m.XResponse.Add(one) },
-		"t response": func(m *message) { m.TResponse[5] = m.TResponse[5].Add(one) },
+		"x response": func(m *message) { m.XResponse.Add(&m.XResponse, &one) },
+		"t response": func(m *message) { m.TResponse[5].Add(&m.TResponse[5], &one) },
 		// Flipping a bit of every column changes q_i wherever Δ_i = 1, so the
 		// check fails unless Δ = 0, which has probability 2^-128.
 		"cote columns": func(m *message) {
@@ -280,14 +282,9 @@ func TestValidation(t *testing.T) {
 		require.ErrorIs(t, err, ot.ErrInvalidArgument)
 		_, err = s.Extend(&message{COTEMessage: nil, XResponse: extend.XResponse, TResponse: extend.TResponse})
 		require.ErrorIs(t, err, ot.ErrValidation)
-		_, err = s.Extend(&message{COTEMessage: extend.COTEMessage, XResponse: nil, TResponse: extend.TResponse})
-		require.ErrorIs(t, err, ot.ErrValidation)
 		_, err = s.Extend(&message{COTEMessage: extend.COTEMessage, XResponse: extend.XResponse, TResponse: extend.TResponse[:kappa-1]})
 		require.ErrorIs(t, err, ot.ErrValidation)
-		withNil := append(extend.TResponse[:kappa-1:kappa-1], nil)
-		_, err = s.Extend(&message{COTEMessage: extend.COTEMessage, XResponse: extend.XResponse, TResponse: withNil})
-		require.ErrorIs(t, err, ot.ErrValidation)
-		short := &iknp03.RoundExtendP2P[softspoken.Message]{U: make([][]byte, kappa)}
+		short := &iknp03.RoundExtendP2P{U: make([][]byte, kappa)}
 		for i := range short.U {
 			short.U[i] = make([]byte, 16) // ℓ' = 128 < 2·sigma
 		}
@@ -303,7 +300,7 @@ func TestValidation(t *testing.T) {
 		_, extend, err := r.Extend(128)
 		require.NoError(t, err)
 		decoded := ntu.CBORRoundTrip(t, extend)
-		require.True(t, extend.XResponse.Equal(decoded.XResponse))
+		require.Equal(t, ct.True, extend.XResponse.Equal(&decoded.XResponse))
 		require.Len(t, decoded.TResponse, kappa)
 		require.Equal(t, extend.COTEMessage.U, decoded.COTEMessage.U)
 

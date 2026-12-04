@@ -15,18 +15,17 @@ import (
 // F_COTe only (see the package documentation). It plays the base-OT sender, so
 // it holds both seeds of every base OT, expanded by one PRG each for the life of
 // the Receiver. Each Extend consumes the next l bits of every PRG; the sender
-// must run the matching Extend with the same l, in the same order. M is the
-// type of the output rows and fixes κ.
-type Receiver[M ot.Message] struct {
+// must run the matching Extend with the same l, in the same order.
+type Receiver struct {
 	ctx       *session.Context
 	copartyID sharing.ID
 	prgs      [][2]*PRG
 }
 
 // NewReceiver builds a receiver from the output of κ base OTs run with the
-// roles reversed: baseOTSenderOutput must hold exactly κ = MessageBitLen[M]
-// pairs of seeds. The seeds must stay secret.
-func NewReceiver[M ot.Message](ctx *session.Context, baseOTSenderOutput *ot.SenderOutput[Seed]) (*Receiver[M], error) {
+// roles reversed: baseOTSenderOutput must hold exactly κ = BlockBits pairs
+// of seeds. The seeds must stay secret.
+func NewReceiver(ctx *session.Context, baseOTSenderOutput *ot.SenderOutput) (*Receiver, error) {
 	copartyID, err := validateSession(ctx)
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("cannot create IKNP03 receiver")
@@ -34,7 +33,7 @@ func NewReceiver[M ot.Message](ctx *session.Context, baseOTSenderOutput *ot.Send
 	if baseOTSenderOutput == nil {
 		return nil, ot.ErrInvalidArgument.WithMessage("base OT sender output must not be nil")
 	}
-	if err := validateBaseCount[M](baseOTSenderOutput.InferredL()); err != nil {
+	if err := validateBaseCount(baseOTSenderOutput.InferredL()); err != nil {
 		return nil, errs.Wrap(err).WithMessage("cannot create IKNP03 receiver")
 	}
 
@@ -50,7 +49,7 @@ func NewReceiver[M ot.Message](ctx *session.Context, baseOTSenderOutput *ot.Send
 	}
 
 	ctx.Transcript().AppendDomainSeparator(protocolDomainSeparator)
-	return &Receiver[M]{
+	return &Receiver{
 		ctx:       ctx,
 		copartyID: copartyID,
 		prgs:      prgs,
@@ -58,20 +57,20 @@ func NewReceiver[M ot.Message](ctx *session.Context, baseOTSenderOutput *ot.Send
 }
 
 // Ctx returns the session the receiver runs in.
-func (r *Receiver[M]) Ctx() *session.Context {
+func (r *Receiver) Ctx() *session.Context {
 	return r.ctx
 }
 
 // Extend runs one extension for the l choice bits in choices, l a positive
-// multiple of 64 and at most MaxExtension: for every base OT i it expands both seeds into t_i⁰, t_i¹ of
+// multiple of 128 and at most MaxExtension: for every base OT i it expands both seeds into t_i⁰, t_i¹ of
 // l bits, sends u_i = t_i⁰ ⊕ t_i¹ ⊕ x, and keeps the transposed columns of t⁰
 // as its outputs, so that output j equals the sender's q_j ⊕ x_j·Δ. The
 // untransposed columns t⁰ are returned as well, for consistency checks built on
 // top.
-func (r *Receiver[M]) Extend(choices ot.Choices) (*ot.ReceiverOutput[M], *RoundExtendP2P[M], [][]byte, error) {
+func (r *Receiver) Extend(choices ot.Choices) (*ot.ReceiverOutput, *RoundExtendP2P, [][]byte, error) {
 	l := choices.BitLen()
-	if l == 0 || l%blockBits != 0 {
-		return nil, nil, nil, ot.ErrInvalidArgument.WithMessage("choices holds %d bits, expected a positive multiple of %d", l, blockBits)
+	if l == 0 || l%extensionGranularity != 0 {
+		return nil, nil, nil, ot.ErrInvalidArgument.WithMessage("choices holds %d bits, expected a positive multiple of %d", l, extensionGranularity)
 	}
 	if l > MaxExtension {
 		return nil, nil, nil, ot.ErrInvalidArgument.WithMessage("choices holds %d bits, at most %d allowed per extension", l, MaxExtension)
@@ -97,11 +96,11 @@ func (r *Receiver[M]) Extend(choices ot.Choices) (*ot.ReceiverOutput[M], *RoundE
 		u[i] = ui
 	}
 
-	output, err := ot.NewReceiverOutput(slices.Clone(choices), transposeColumns[M](t0))
+	output, err := ot.NewReceiverOutput(slices.Clone(choices), transposeColumns(t0))
 	if err != nil {
 		return nil, nil, nil, errs.Wrap(err).WithMessage("cannot build receiver output")
 	}
 
 	r.ctx.Transcript().AppendBytes(uLabel, u...)
-	return output, &RoundExtendP2P[M]{U: u}, t0, nil
+	return output, &RoundExtendP2P{U: u}, t0, nil
 }

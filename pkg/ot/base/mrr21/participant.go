@@ -30,7 +30,7 @@ const (
 // participant holds what both roles of the batched OT share: the two-party
 // session and the counterparty's identifier, the prime-order group of the key
 // agreement and the POPF, the batch length L (number of OTs, a positive
-// multiple of 8 as in ot; the message length K is fixed by M), the
+// multiple of 8 as in ot; the message length K is BlockBits), the
 // randomness source, and the transcript inputs m_S and φ_1..φ_L once known.
 type participant[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]] struct {
 	ctx       *session.Context
@@ -87,11 +87,11 @@ func newParticipant[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldEleme
 }
 
 // appendDomainSeparator appends the protocol's domain separator, parameterised
-// by the message length K of M and the batch length L, to the session
+// by the message length K = BlockBits and the batch length L, to the session
 // transcript, which the session already binds to its identifier. Both roles
 // call it right after newParticipant so that their transcripts stay aligned.
-func appendDomainSeparator[M ot.Message](ctx *session.Context, l int) {
-	ctx.Transcript().AppendDomainSeparator(fmt.Sprintf(protocolDomainSeparator, ot.MessageBitLen[M](), l))
+func appendDomainSeparator(ctx *session.Context, l int) {
+	ctx.Transcript().AppendDomainSeparator(fmt.Sprintf(protocolDomainSeparator, ot.BlockBits, l))
 }
 
 // updateTranscript binds m_S and every φ_i to the transcript, in the same order

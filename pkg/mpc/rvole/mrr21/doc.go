@@ -1,6 +1,6 @@
 // Package rvole_mrr21 instantiates the random vector OLE core of rvole with
 // the ξ OTs run directly as one batch of the one-round-trip endemic base OT of
-// MRR21, with 256-bit messages and no OT extension. DKLs23 proves the rVOLE in
+// MRR21, with 128-bit keys and no OT extension. DKLs23 proves the rVOLE in
 // the endemic OT hybrid, so base OTs satisfy its assumptions as they are; what
 // the extension removes is cost, not a security requirement. Without the
 // extension there is no correlation Δ to leak through selective failure, and

@@ -12,7 +12,7 @@ import (
 
 // AliceRound1P2P carries Alice's base-OT sender message m_S.
 type AliceRound1P2P[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]] struct {
-	OT *mrr21.SenderRound1P2P[Message, P, S] `cbor:"ot"`
+	OT *mrr21.SenderRound1P2P[P, S] `cbor:"ot"`
 }
 
 // Validate checks that the message comes from Bob's counterparty and is a
@@ -32,7 +32,7 @@ func (m *AliceRound1P2P[P, B, S]) Validate(bob *Bob[P, B, S], from sharing.ID) e
 
 // BobRound1P2P carries Bob's base-OT receiver message, the ξ programmed POPFs.
 type BobRound1P2P[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]] struct {
-	OT *mrr21.ReceiverRound1P2P[Message, P, S] `cbor:"ot"`
+	OT *mrr21.ReceiverRound1P2P[P, S] `cbor:"ot"`
 }
 
 // Validate checks that the message comes from Alice's counterparty and is a

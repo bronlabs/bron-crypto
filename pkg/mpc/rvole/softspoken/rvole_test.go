@@ -20,7 +20,6 @@ import (
 	ntu "github.com/bronlabs/bron-crypto/pkg/network/testutils"
 	"github.com/bronlabs/bron-crypto/pkg/ot"
 	"github.com/bronlabs/bron-crypto/pkg/ot/base/mrr21"
-	"github.com/bronlabs/bron-crypto/pkg/ot/extension/iknp03"
 )
 
 const (
@@ -45,9 +44,9 @@ func randomBlock(tb testing.TB, prng io.Reader) []byte {
 	return out
 }
 
-func randomSeed(tb testing.TB, prng io.Reader) iknp03.Seed {
+func randomSeed(tb testing.TB, prng io.Reader) ot.Block {
 	tb.Helper()
-	var seed iknp03.Seed
+	var seed ot.Block
 	_, err := io.ReadFull(prng, seed[:])
 	require.NoError(tb, err)
 	return seed
@@ -55,13 +54,13 @@ func randomSeed(tb testing.TB, prng io.Reader) iknp03.Seed {
 
 // syntheticBaseOTs fabricates κ base OTs: Alice's receiver output and Bob's
 // sender output.
-func syntheticBaseOTs(tb testing.TB, prng io.Reader) (*ot.ReceiverOutput[iknp03.Seed], *ot.SenderOutput[iknp03.Seed]) {
+func syntheticBaseOTs(tb testing.TB, prng io.Reader) (*ot.ReceiverOutput, *ot.SenderOutput) {
 	tb.Helper()
-	pairs := make([][2]iknp03.Seed, kappa)
-	chosen := make([]iknp03.Seed, kappa)
+	pairs := make([][2]ot.Block, kappa)
+	chosen := make([]ot.Block, kappa)
 	choices := randomBlock(tb, prng)
 	for i := range kappa {
-		pairs[i] = [2]iknp03.Seed{randomSeed(tb, prng), randomSeed(tb, prng)}
+		pairs[i] = [2]ot.Block{randomSeed(tb, prng), randomSeed(tb, prng)}
 		chosen[i] = pairs[i][(choices[i/8]>>(i%8))&0b1]
 	}
 	receiverOut, err := ot.NewReceiverOutput(choices, chosen)
@@ -149,9 +148,9 @@ func TestOnMRR21BaseOTs(t *testing.T) {
 	ctxs := session_testutils.MakeRandomContexts(t, hashset.NewComparable(aliceID, bobID).Freeze(), prng)
 
 	// Alice is the base-OT receiver, Bob the base-OT sender.
-	baseReceiver, err := mrr21.NewReceiver[iknp03.Seed](ctxs[aliceID], curve, kappa, prng)
+	baseReceiver, err := mrr21.NewReceiver(ctxs[aliceID], curve, kappa, prng)
 	require.NoError(t, err)
-	baseSender, err := mrr21.NewSender[iknp03.Seed](ctxs[bobID], curve, kappa, prng)
+	baseSender, err := mrr21.NewSender(ctxs[bobID], curve, kappa, prng)
 	require.NoError(t, err)
 	senderR1, err := baseSender.Round1()
 	require.NoError(t, err)

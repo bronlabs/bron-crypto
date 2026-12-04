@@ -10,7 +10,6 @@ import (
 	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/signatures/ecdsa/dkls23/signing"
 	"github.com/bronlabs/bron-crypto/pkg/ot/base/mrr21"
-	"github.com/bronlabs/bron-crypto/pkg/ot/extension/iknp03"
 )
 
 // Round1Broadcast carries the commitment to R_i.
@@ -33,8 +32,8 @@ func (m *Round1Broadcast[P, B, S]) Validate(_ *Cosigner[P, B, S], _ sharing.ID) 
 // as base-OT sender (it is Bob of that rVOLE) and the one it sends as base-OT
 // receiver (it is Alice of that rVOLE).
 type Round1P2P[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]] struct {
-	BaseOTSender   *mrr21.SenderRound1P2P[iknp03.Seed, P, S]   `cbor:"baseOTSender"`
-	BaseOTReceiver *mrr21.ReceiverRound1P2P[iknp03.Seed, P, S] `cbor:"baseOTReceiver"`
+	BaseOTSender   *mrr21.SenderRound1P2P[P, S]   `cbor:"baseOTSender"`
+	BaseOTReceiver *mrr21.ReceiverRound1P2P[P, S] `cbor:"baseOTReceiver"`
 }
 
 // Validate checks both base-OT messages against the matching pairwise

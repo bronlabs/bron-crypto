@@ -2,6 +2,7 @@ package iknp03_test
 
 import (
 	"crypto/subtle"
+	"encoding/hex"
 	"io"
 	"slices"
 	"testing"
@@ -40,10 +41,10 @@ func randomBytes(tb testing.TB, prng io.Reader, n int) []byte {
 	return out
 }
 
-func randomSeed(tb testing.TB, prng io.Reader) iknp03.Seed {
+func randomSeed(tb testing.TB, prng io.Reader) ot.Block {
 	tb.Helper()
-	var seed iknp03.Seed
-	_, err := io.ReadFull(prng, ot.MessageAsSlice(&seed))
+	var seed ot.Block
+	_, err := io.ReadFull(prng, seed[:])
 	require.NoError(tb, err)
 	return seed
 }
@@ -51,13 +52,13 @@ func randomSeed(tb testing.TB, prng io.Reader) iknp03.Seed {
 // syntheticBaseOTs fabricates the outputs of k base OTs with the roles reversed:
 // the extension sender gets Δ and the seeds it selects, the extension receiver
 // both seeds of every base OT.
-func syntheticBaseOTs(tb testing.TB, prng io.Reader, k int) (*ot.ReceiverOutput[iknp03.Seed], *ot.SenderOutput[iknp03.Seed]) {
+func syntheticBaseOTs(tb testing.TB, prng io.Reader, k int) (*ot.ReceiverOutput, *ot.SenderOutput) {
 	tb.Helper()
-	pairs := make([][2]iknp03.Seed, k)
-	chosen := make([]iknp03.Seed, k)
+	pairs := make([][2]ot.Block, k)
+	chosen := make([]ot.Block, k)
 	delta := randomBytes(tb, prng, k/8)
 	for i := range k {
-		pairs[i] = [2]iknp03.Seed{randomSeed(tb, prng), randomSeed(tb, prng)}
+		pairs[i] = [2]ot.Block{randomSeed(tb, prng), randomSeed(tb, prng)}
 		chosen[i] = pairs[i][(delta[i/8]>>(i%8))&0b1]
 	}
 	baseReceiverOut, err := ot.NewReceiverOutput(delta, chosen)
@@ -71,7 +72,7 @@ func bit(packed []byte, i int) byte { return (packed[i/8] >> (i % 8)) & 0b1 }
 
 // checkCorrelation verifies the F_COTe correlation: the receiver's message j
 // equals q_j XOR x_j·Δ.
-func checkCorrelation[M ot.Message](tb testing.TB, choices []byte, senderOut *ot.SenderCorrelatedOutput[M], receiverOut *ot.ReceiverOutput[M]) {
+func checkCorrelation(tb testing.TB, choices []byte, senderOut *ot.SenderCorrelatedOutput, receiverOut *ot.ReceiverOutput) {
 	tb.Helper()
 	l := len(choices) * 8
 	require.Equal(tb, l, senderOut.InferredL())
@@ -80,7 +81,7 @@ func checkCorrelation[M ot.Message](tb testing.TB, choices []byte, senderOut *ot
 	for j := range l {
 		expected := senderOut.Messages()[j]
 		if bit(choices, j) == 1 {
-			subtle.XORBytes(ot.MessageAsSlice(&expected), ot.MessageAsSlice(&expected), ot.MessageAsSlice(&delta))
+			subtle.XORBytes(expected[:], expected[:], delta[:])
 		}
 		require.Equal(tb, expected, receiverOut.Messages()[j], "OT %d", j)
 		require.NotEqual(tb, senderOut.Messages()[j], delta)
@@ -89,30 +90,18 @@ func checkCorrelation[M ot.Message](tb testing.TB, choices []byte, senderOut *ot
 
 func TestExtend_SyntheticBaseOTs(t *testing.T) {
 	t.Parallel()
-	t.Run("128-bit rows", func(t *testing.T) {
-		t.Parallel()
-		testExtendSynthetic[ot.Message128](t)
-	})
-	t.Run("256-bit rows", func(t *testing.T) {
-		t.Parallel()
-		testExtendSynthetic[ot.Message256](t)
-	})
-}
-
-func testExtendSynthetic[M ot.Message](t *testing.T) {
-	t.Helper()
 	prng := pcg.NewRandomised()
 	ctxs := twoPartyContexts(t, prng)
-	baseReceiverOut, baseSenderOut := syntheticBaseOTs(t, prng, ot.MessageBitLen[M]())
+	baseReceiverOut, baseSenderOut := syntheticBaseOTs(t, prng, ot.BlockBits)
 
-	sender, err := iknp03.NewSender[M](ctxs[extSenderID], baseReceiverOut)
+	sender, err := iknp03.NewSender(ctxs[extSenderID], baseReceiverOut)
 	require.NoError(t, err)
-	receiver, err := iknp03.NewReceiver[M](ctxs[extReceiverID], baseSenderOut)
+	receiver, err := iknp03.NewReceiver(ctxs[extReceiverID], baseSenderOut)
 	require.NoError(t, err)
 
 	// Two extensions of different sizes from the same PRGs.
-	var previous *ot.SenderCorrelatedOutput[M]
-	for _, l := range []int{256, 64} {
+	var previous *ot.SenderCorrelatedOutput
+	for _, l := range []int{256, 128} {
 		choices := randomBytes(t, prng, l/8)
 		receiverOut, extend, _, err := receiver.Extend(choices)
 		require.NoError(t, err)
@@ -139,9 +128,9 @@ func TestExtend_OnMRR21BaseOTs(t *testing.T) {
 	curve := k256.NewCurve()
 
 	// Roles reversed: the extension sender is the base-OT receiver.
-	baseReceiver, err := mrr21.NewReceiver[iknp03.Seed](ctxs[extSenderID], curve, kappa, prng)
+	baseReceiver, err := mrr21.NewReceiver(ctxs[extSenderID], curve, kappa, prng)
 	require.NoError(t, err)
-	baseSender, err := mrr21.NewSender[iknp03.Seed](ctxs[extReceiverID], curve, kappa, prng)
+	baseSender, err := mrr21.NewSender(ctxs[extReceiverID], curve, kappa, prng)
 	require.NoError(t, err)
 	delta := randomBytes(t, prng, kappa/8)
 	baseSenderMsg, err := baseSender.Round1()
@@ -153,9 +142,9 @@ func TestExtend_OnMRR21BaseOTs(t *testing.T) {
 	baseReceiverOut, err := baseReceiver.Round2(ntu.CBORRoundTrip(t, baseSenderMsg))
 	require.NoError(t, err)
 
-	sender, err := iknp03.NewSender[ot.Message128](ctxs[extSenderID], baseReceiverOut)
+	sender, err := iknp03.NewSender(ctxs[extSenderID], baseReceiverOut)
 	require.NoError(t, err)
-	receiver, err := iknp03.NewReceiver[ot.Message128](ctxs[extReceiverID], baseSenderOut)
+	receiver, err := iknp03.NewReceiver(ctxs[extReceiverID], baseSenderOut)
 	require.NoError(t, err)
 
 	choices := randomBytes(t, prng, 1024/8)
@@ -165,7 +154,7 @@ func TestExtend_OnMRR21BaseOTs(t *testing.T) {
 	require.NoError(t, err)
 	checkCorrelation(t, choices, senderOut, receiverOut)
 	gotDelta := senderOut.Delta()
-	require.Equal(t, delta, ot.MessageAsSlice(&gotDelta), "Δ is the base-OT choice vector")
+	require.Equal(t, delta, gotDelta[:], "Δ is the base-OT choice vector")
 }
 
 func TestPRG(t *testing.T) {
@@ -210,12 +199,27 @@ func TestPRG(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, reference, slices.Concat(first, second), "successive reads continue the keystream")
 	})
+
+	t.Run("known answer", func(t *testing.T) {
+		t.Parallel()
+		// Seed 0, base OT 0, branch 0 is AES-128 under the zero key in counter
+		// mode from the zero block: the two blocks are the GCM test vectors
+		// E(0, 0) and E(0, 0^15 ‖ 1) of NIST's Test Case 1.
+		prg, err := iknp03.NewPRG(ot.Block{}, 0, 0)
+		require.NoError(t, err)
+		out := make([]byte, 32)
+		_, err = prg.Read(out)
+		require.NoError(t, err)
+		expected, err := hex.DecodeString("66e94bd4ef8a2c3b884cfa59ca342b2e58e2fccefa7e3061367f1d57a4e7455a")
+		require.NoError(t, err)
+		require.Equal(t, expected, out)
+	})
 }
 
 // fixture builds fresh contexts, PRNG and synthetic base OTs for one subtest;
 // contexts cannot be shared, since constructing a participant appends to the
 // session transcript.
-func fixture(tb testing.TB) (map[sharing.ID]*session.Context, io.Reader, *ot.ReceiverOutput[iknp03.Seed], *ot.SenderOutput[iknp03.Seed]) {
+func fixture(tb testing.TB) (map[sharing.ID]*session.Context, io.Reader, *ot.ReceiverOutput, *ot.SenderOutput) {
 	tb.Helper()
 	prng := pcg.NewRandomised()
 	ctxs := twoPartyContexts(tb, prng)
@@ -229,41 +233,39 @@ func TestValidation(t *testing.T) {
 	t.Run("constructors reject bad inputs", func(t *testing.T) {
 		t.Parallel()
 		ctxs, prng, baseReceiverOut, baseSenderOut := fixture(t)
-		_, err := iknp03.NewSender[ot.Message128](nil, baseReceiverOut)
+		_, err := iknp03.NewSender(nil, baseReceiverOut)
 		require.ErrorIs(t, err, ot.ErrInvalidArgument)
-		_, err = iknp03.NewReceiver[ot.Message128](nil, baseSenderOut)
+		_, err = iknp03.NewReceiver(nil, baseSenderOut)
 		require.ErrorIs(t, err, ot.ErrInvalidArgument)
-		_, err = iknp03.NewSender[ot.Message128](ctxs[extSenderID], nil)
+		_, err = iknp03.NewSender(ctxs[extSenderID], nil)
 		require.ErrorIs(t, err, ot.ErrInvalidArgument)
-		_, err = iknp03.NewReceiver[ot.Message128](ctxs[extReceiverID], nil)
+		_, err = iknp03.NewReceiver(ctxs[extReceiverID], nil)
 		require.ErrorIs(t, err, ot.ErrInvalidArgument)
 
 		threeParties := hashset.NewComparable[sharing.ID](1, 2, 3).Freeze()
 		ctx3 := session_testutils.MakeRandomContexts(t, threeParties, prng)[1]
-		_, err = iknp03.NewSender[ot.Message128](ctx3, baseReceiverOut)
+		_, err = iknp03.NewSender(ctx3, baseReceiverOut)
 		require.ErrorIs(t, err, ot.ErrInvalidArgument)
 
-		// 128 base OTs cannot produce 256-bit rows, and 120 cannot produce any.
-		_, err = iknp03.NewSender[ot.Message256](ctxs[extSenderID], baseReceiverOut)
-		require.ErrorIs(t, err, ot.ErrInvalidArgument)
-		_, err = iknp03.NewReceiver[ot.Message256](ctxs[extReceiverID], baseSenderOut)
-		require.ErrorIs(t, err, ot.ErrInvalidArgument)
+		// 120 base OTs cannot produce 128-bit rows.
 		shortReceiverOut, shortSenderOut := syntheticBaseOTs(t, prng, 120)
-		_, err = iknp03.NewSender[ot.Message128](ctxs[extSenderID], shortReceiverOut)
+		_, err = iknp03.NewSender(ctxs[extSenderID], shortReceiverOut)
 		require.ErrorIs(t, err, ot.ErrInvalidArgument)
-		_, err = iknp03.NewReceiver[ot.Message128](ctxs[extReceiverID], shortSenderOut)
+		_, err = iknp03.NewReceiver(ctxs[extReceiverID], shortSenderOut)
 		require.ErrorIs(t, err, ot.ErrInvalidArgument)
 	})
 
 	t.Run("receiver rejects bad choice lengths", func(t *testing.T) {
 		t.Parallel()
 		ctxs, _, _, baseSenderOut := fixture(t)
-		receiver, err := iknp03.NewReceiver[ot.Message128](ctxs[extReceiverID], baseSenderOut)
+		receiver, err := iknp03.NewReceiver(ctxs[extReceiverID], baseSenderOut)
 		require.NoError(t, err)
 		_, _, _, err = receiver.Extend(nil)
 		require.ErrorIs(t, err, ot.ErrInvalidArgument)
 		_, _, _, err = receiver.Extend(make([]byte, 9))
 		require.ErrorIs(t, err, ot.ErrInvalidArgument)
+		_, _, _, err = receiver.Extend(make([]byte, 8))
+		require.ErrorIs(t, err, ot.ErrInvalidArgument, "64 bits are not a multiple of 128")
 		_, _, _, err = receiver.Extend(make([]byte, iknp03.MaxExtension/8+8))
 		require.ErrorIs(t, err, ot.ErrInvalidArgument)
 	})
@@ -271,9 +273,9 @@ func TestValidation(t *testing.T) {
 	t.Run("sender rejects oversized extensions", func(t *testing.T) {
 		t.Parallel()
 		ctxs, _, baseReceiverOut, _ := fixture(t)
-		sender, err := iknp03.NewSender[ot.Message128](ctxs[extSenderID], baseReceiverOut)
+		sender, err := iknp03.NewSender(ctxs[extSenderID], baseReceiverOut)
 		require.NoError(t, err)
-		oversized := &iknp03.RoundExtendP2P[ot.Message128]{U: make([][]byte, kappa)}
+		oversized := &iknp03.RoundExtendP2P{U: make([][]byte, kappa)}
 		for i := range oversized.U {
 			oversized.U[i] = make([]byte, iknp03.MaxExtension/8+8)
 		}
@@ -284,25 +286,25 @@ func TestValidation(t *testing.T) {
 	t.Run("sender rejects malformed messages", func(t *testing.T) {
 		t.Parallel()
 		ctxs, _, baseReceiverOut, baseSenderOut := fixture(t)
-		sender, err := iknp03.NewSender[ot.Message128](ctxs[extSenderID], baseReceiverOut)
+		sender, err := iknp03.NewSender(ctxs[extSenderID], baseReceiverOut)
 		require.NoError(t, err)
-		receiver, err := iknp03.NewReceiver[ot.Message128](ctxs[extReceiverID], baseSenderOut)
+		receiver, err := iknp03.NewReceiver(ctxs[extReceiverID], baseSenderOut)
 		require.NoError(t, err)
-		_, extend, _, err := receiver.Extend(make([]byte, 8))
+		_, extend, _, err := receiver.Extend(make([]byte, 16))
 		require.NoError(t, err)
 
 		_, _, err = sender.Extend(nil)
 		require.ErrorIs(t, err, ot.ErrInvalidArgument)
-		_, _, err = sender.Extend(&iknp03.RoundExtendP2P[ot.Message128]{U: extend.U[:kappa-1]})
+		_, _, err = sender.Extend(&iknp03.RoundExtendP2P{U: extend.U[:kappa-1]})
 		require.ErrorIs(t, err, ot.ErrValidation)
-		ragged := &iknp03.RoundExtendP2P[ot.Message128]{U: append(extend.U[:kappa-1:kappa-1], extend.U[kappa-1][:7])}
+		ragged := &iknp03.RoundExtendP2P{U: append(extend.U[:kappa-1:kappa-1], extend.U[kappa-1][:7])}
 		_, _, err = sender.Extend(ragged)
 		require.ErrorIs(t, err, ot.ErrValidation)
 		empty := make([][]byte, kappa)
 		for i := range empty {
 			empty[i] = []byte{}
 		}
-		_, _, err = sender.Extend(&iknp03.RoundExtendP2P[ot.Message128]{U: empty})
+		_, _, err = sender.Extend(&iknp03.RoundExtendP2P{U: empty})
 		require.ErrorIs(t, err, ot.ErrValidation)
 		require.ErrorIs(t, extend.Validate(sender, extSenderID), ot.ErrValidation)
 		require.NoError(t, extend.Validate(sender, extReceiverID))
@@ -324,19 +326,19 @@ func TestOneRoundTripFlow(t *testing.T) {
 
 	// A, message 1: base-OT receiver round 1.
 	delta := randomBytes(t, prng, kappa/8)
-	baseReceiver, err := mrr21.NewReceiver[iknp03.Seed](ctxs[extSenderID], curve, kappa, prng)
+	baseReceiver, err := mrr21.NewReceiver(ctxs[extSenderID], curve, kappa, prng)
 	require.NoError(t, err)
 	phis, err := baseReceiver.Round1(delta)
 	require.NoError(t, err)
 
 	// B, message 2: base-OT sender rounds 1 and 2, then the extension.
-	baseSender, err := mrr21.NewSender[iknp03.Seed](ctxs[extReceiverID], curve, kappa, prng)
+	baseSender, err := mrr21.NewSender(ctxs[extReceiverID], curve, kappa, prng)
 	require.NoError(t, err)
 	ms, err := baseSender.Round1()
 	require.NoError(t, err)
 	baseSenderOut, err := baseSender.Round2(ntu.CBORRoundTrip(t, phis))
 	require.NoError(t, err)
-	extReceiver, err := iknp03.NewReceiver[ot.Message128](ctxs[extReceiverID], baseSenderOut)
+	extReceiver, err := iknp03.NewReceiver(ctxs[extReceiverID], baseSenderOut)
 	require.NoError(t, err)
 	choices := randomBytes(t, prng, l/8)
 	receiverOut, extend, _, err := extReceiver.Extend(choices)
@@ -345,14 +347,14 @@ func TestOneRoundTripFlow(t *testing.T) {
 	// A, on the reply: base-OT receiver round 2, then the extension.
 	baseReceiverOut, err := baseReceiver.Round2(ntu.CBORRoundTrip(t, ms))
 	require.NoError(t, err)
-	extSender, err := iknp03.NewSender[ot.Message128](ctxs[extSenderID], baseReceiverOut)
+	extSender, err := iknp03.NewSender(ctxs[extSenderID], baseReceiverOut)
 	require.NoError(t, err)
 	senderOut, _, err := extSender.Extend(ntu.CBORRoundTrip(t, extend))
 	require.NoError(t, err)
 
 	checkCorrelation(t, choices, senderOut, receiverOut)
 	gotDelta := senderOut.Delta()
-	require.Equal(t, delta, ot.MessageAsSlice(&gotDelta))
+	require.Equal(t, delta, gotDelta[:])
 
 	senderTape, err := ctxs[extSenderID].Transcript().ExtractBytes("after-flow", 32)
 	require.NoError(t, err)

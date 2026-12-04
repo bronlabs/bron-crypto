@@ -19,9 +19,9 @@ const expandLabel = "BRON_CRYPTO-RVOLE-EXPAND"
 // secret to the party that does not hold it, and used for exactly one
 // expansion, so no further domain separation is needed; the expansion is a PRG
 // when cSHAKE256 is modelled as a random oracle.
-func expand[S algebra.PrimeFieldElement[S], M ot.Message](field algebra.PrimeField[S], key M, n int) ([]S, error) {
+func expand[S algebra.PrimeFieldElement[S]](field algebra.PrimeField[S], key ot.Block, n int) ([]S, error) {
 	xof := sha3.NewCSHAKE256([]byte(expandLabel), nil)
-	if _, err := xof.Write(ot.MessageAsSlice(&key)); err != nil {
+	if _, err := xof.Write(key[:]); err != nil {
 		return nil, errs.Wrap(err).WithMessage("cannot absorb the key")
 	}
 	wide := field.WideElementSize()

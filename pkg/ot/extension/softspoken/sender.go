@@ -1,12 +1,11 @@
 package softspoken
 
 import (
-	"crypto/subtle"
-
 	"github.com/bronlabs/errs-go/errs"
 
 	"github.com/bronlabs/bron-crypto/pkg/base"
-	"github.com/bronlabs/bron-crypto/pkg/base/binaryfields/bf128"
+	bf128Impl "github.com/bronlabs/bron-crypto/pkg/base/binaryfields/bf128/impl"
+	"github.com/bronlabs/bron-crypto/pkg/base/ct"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/session"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing"
 	"github.com/bronlabs/bron-crypto/pkg/ot"
@@ -17,7 +16,7 @@ import (
 // verifies the receiver's consistency-check responses and hashes both rows of
 // every OT. Its PRGs and Δ persist across extensions.
 type Sender struct {
-	cote      *iknp03.Sender[Message]
+	cote      *iknp03.Sender
 	ctx       *session.Context
 	copartyID sharing.ID
 	failed    bool
@@ -25,8 +24,8 @@ type Sender struct {
 
 // NewSender builds a sender from the base-OT receiver output, exactly κ = 128
 // chosen seeds and the choice bits that become Δ (see iknp03.NewSender).
-func NewSender(ctx *session.Context, baseOTReceiverOutput *ot.ReceiverOutput[iknp03.Seed]) (*Sender, error) {
-	cote, err := iknp03.NewSender[Message](ctx, baseOTReceiverOutput)
+func NewSender(ctx *session.Context, baseOTReceiverOutput *ot.ReceiverOutput) (*Sender, error) {
+	cote, err := iknp03.NewSender(ctx, baseOTReceiverOutput)
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("cannot create SoftSpokenOT sender")
 	}
@@ -37,13 +36,14 @@ func NewSender(ctx *session.Context, baseOTReceiverOutput *ot.ReceiverOutput[ikn
 // Extend runs one extension on the receiver's message: the F_COTe extension,
 // the consistency check q̄ⁱ = t̄ⁱ + Δ_i·x̄ for every i, evaluated for all i
 // before deciding so that the abort does not reveal which column failed, and
-// the randomisation v_{0,j} = H(j, q_j), v_{1,j} = H(j, q_j ⊕ Δ) for j ∈ [l]
-// under a salt extracted from the transcript once the responses are bound to it.
+// the randomisation v_{0,j} = H(q_j, j), v_{1,j} = H(q_j ⊕ Δ, j) for j ∈ [l]
+// with the hash instance extracted from the transcript once the responses are
+// bound to it.
 // A failed check is an identifiable abort attributed to the receiver. Any
 // failure after the F_COTe extension has run leaves the PRGs and the
 // transcript ahead of the receiver's, so the sender then refuses every further
 // extension; a validation failure leaves the state untouched and does not.
-func (s *Sender) Extend(extend *RoundExtendP2P) (*ot.SenderOutput[Message], error) {
+func (s *Sender) Extend(extend *RoundExtendP2P) (*ot.SenderOutput, error) {
 	if s.failed {
 		return nil, ot.ErrRound.WithMessage("sender aborted in an earlier extension")
 	}
@@ -64,7 +64,7 @@ func (s *Sender) Extend(extend *RoundExtendP2P) (*ot.SenderOutput[Message], erro
 
 // extend is the body of Extend after validation; every error it returns
 // latches the sender as failed.
-func (s *Sender) extend(extend *RoundExtendP2P) (*ot.SenderOutput[Message], error) {
+func (s *Sender) extend(extend *RoundExtendP2P) (*ot.SenderOutput, error) {
 	coteOutput, q, err := s.cote.Extend(extend.COTEMessage)
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("COTe extension failed")
@@ -79,40 +79,37 @@ func (s *Sender) extend(extend *RoundExtendP2P) (*ot.SenderOutput[Message], erro
 		return nil, errs.Wrap(err).WithMessage("consistency check")
 	}
 	delta := coteOutput.Delta()
-	consistent := 1
+	blocks := make([]bf128Impl.Element, m+1)
+	var qResponse, tPlusX, expected bf128Impl.Element
+	consistent := ct.True
 	for i, qi := range q {
-		qBlocks, err := toBlocks(qi)
-		if err != nil {
+		if err := toBlocks(blocks, qi); err != nil {
 			return nil, errs.Wrap(err).WithMessage("consistency check, column %d", i)
 		}
-		qResponse, err := universalHash(chi, qBlocks)
-		if err != nil {
+		if err := universalHash(&qResponse, chi, blocks); err != nil {
 			return nil, errs.Wrap(err).WithMessage("consistency check, column %d", i)
 		}
-		deltaI := uint64((delta[i/8] >> (i % 8)) & 0b1)
-		expected := bf128.NewField().Select(deltaI, extend.TResponse[i], extend.TResponse[i].Add(extend.XResponse))
-		consistent &= subtle.ConstantTimeCompare(qResponse.Bytes(), expected.Bytes())
+		deltaI := ct.Choice((delta[i/8] >> (i % 8)) & 0b1)
+		tPlusX.Add(&extend.TResponse[i], &extend.XResponse)
+		expected.Select(deltaI, &extend.TResponse[i], &tPlusX)
+		consistent &= qResponse.Equal(&expected)
 	}
-	if consistent != 1 {
+	if consistent != ct.True {
 		return nil, base.ErrAbort.WithTag(base.IdentifiableAbortPartyIDTag, s.copartyID).WithMessage("SoftSpokenOT consistency check failed")
 	}
-	appendResponse(s.ctx.Transcript(), extend.XResponse, extend.TResponse)
+	appendResponse(s.ctx.Transcript(), &extend.XResponse, extend.TResponse)
 
 	// Randomisation of the first l rows.
-	hash, err := extractRandomiser(s.ctx.Transcript())
+	hash, err := extractHash(s.ctx.Transcript())
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("randomisation")
 	}
-	messages := make([][2]Message, l)
+	rows := coteOutput.Messages()
+	messages := make([][2]ot.Block, l)
 	for j := range l {
-		row := coteOutput.Messages()[j]
-		if messages[j][0], err = hash.hash(uint64(j), row); err != nil {
-			return nil, errs.Wrap(err).WithMessage("randomisation, row %d", j)
-		}
-		subtle.XORBytes(row[:], row[:], delta[:])
-		if messages[j][1], err = hash.hash(uint64(j), row); err != nil {
-			return nil, errs.Wrap(err).WithMessage("randomisation, row %d", j)
-		}
+		messages[j][0] = rows[j]
+		messages[j][1].Xor(&rows[j], &delta)
+		hash.HashPair(&messages[j], &messages[j], uint64(j))
 	}
 	output, err := ot.NewSenderOutput(messages)
 	if err != nil {

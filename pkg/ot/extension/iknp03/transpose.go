@@ -8,17 +8,17 @@ import (
 
 // transposeColumns takes the κ columns of l bits each, packed least-significant
 // bit first, and returns the l rows of κ bits of the transposed matrix as
-// messages: bit i of row j is bit j of column i. There must be exactly κ =
-// MessageBitLen[M] columns, l must be a multiple of blockBits and every column
+// blocks: bit i of row j is bit j of column i. There must be exactly κ =
+// BlockBits columns, l must be a multiple of blockBits and every column
 // must have the same length; callers validate this. The work is done in
 // 64×64-bit blocks with transpose64.
-func transposeColumns[M ot.Message](columns [][]byte) []M {
+func transposeColumns(columns [][]byte) []ot.Block {
 	k := len(columns)
 	if k == 0 {
 		return nil
 	}
 	l := len(columns[0]) * 8
-	rows := make([]M, l)
+	rows := make([]ot.Block, l)
 
 	var block [blockBits]uint64
 	for bi := range k / blockBits {
@@ -28,7 +28,7 @@ func transposeColumns[M ot.Message](columns [][]byte) []M {
 			}
 			transpose64(block[:])
 			for c := range blockBits {
-				binary.LittleEndian.PutUint64(ot.MessageAsSlice(&rows[bj*blockBits+c])[bi*8:], block[c])
+				binary.LittleEndian.PutUint64(rows[bj*blockBits+c][bi*8:], block[c])
 			}
 		}
 	}

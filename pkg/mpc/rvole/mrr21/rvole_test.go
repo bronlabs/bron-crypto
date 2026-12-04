@@ -17,7 +17,6 @@ import (
 	session_testutils "github.com/bronlabs/bron-crypto/pkg/mpc/session/testutils"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing"
 	ntu "github.com/bronlabs/bron-crypto/pkg/network/testutils"
-	"github.com/bronlabs/bron-crypto/pkg/ot"
 )
 
 const (
@@ -100,7 +99,6 @@ func TestHappyPath(t *testing.T) {
 			t.Parallel()
 			ctxs, s, alice, bob := fixture(t, l)
 			require.Equal(t, 1792, s.Xi())
-			require.Equal(t, 256, ot.MessageBitLen[rvole_mrr21.Message]())
 			a := randomInput(t, l)
 			b, c, d := run(t, alice, bob, a)
 			requireCorrelation(t, a, b, c, d)

@@ -5,7 +5,7 @@ import (
 
 	"github.com/bronlabs/errs-go/errs"
 
-	"github.com/bronlabs/bron-crypto/pkg/base/binaryfields/bf128"
+	bf128Impl "github.com/bronlabs/bron-crypto/pkg/base/binaryfields/bf128/impl"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/session"
 	"github.com/bronlabs/bron-crypto/pkg/ot"
 	"github.com/bronlabs/bron-crypto/pkg/ot/extension/iknp03"
@@ -16,7 +16,7 @@ import (
 // hashes its rows. Its PRGs persist across extensions; the sender must run
 // the matching extensions in the same order.
 type Receiver struct {
-	cote   *iknp03.Receiver[Message]
+	cote   *iknp03.Receiver
 	ctx    *session.Context
 	prng   io.Reader
 	failed bool
@@ -25,11 +25,11 @@ type Receiver struct {
 // NewReceiver builds a receiver from the base-OT sender output, exactly κ = 128
 // pairs of seeds (see iknp03.NewReceiver), drawing the random choice bits of
 // every extension from prng, which must be cryptographically secure.
-func NewReceiver(ctx *session.Context, baseOTSenderOutput *ot.SenderOutput[iknp03.Seed], prng io.Reader) (*Receiver, error) {
+func NewReceiver(ctx *session.Context, baseOTSenderOutput *ot.SenderOutput, prng io.Reader) (*Receiver, error) {
 	if prng == nil {
 		return nil, ot.ErrInvalidArgument.WithMessage("prng must not be nil")
 	}
-	cote, err := iknp03.NewReceiver[Message](ctx, baseOTSenderOutput)
+	cote, err := iknp03.NewReceiver(ctx, baseOTSenderOutput)
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("cannot create SoftSpokenOT receiver")
 	}
@@ -41,11 +41,11 @@ func NewReceiver(ctx *session.Context, baseOTSenderOutput *ot.SenderOutput[iknp0
 // at most iknp03.MaxExtension: it draws
 // ℓ' = l + sigma random choice bits x, runs the F_COTe extension on them,
 // answers the Fiat–Shamir challenge with x̄ and t̄¹..t̄^κ and outputs, for
-// j ∈ [l], the choice bit x_j and v_{x_j,j} = H(j, t_j) under a salt extracted
-// from the transcript once the responses are bound to it. Any failure after the
+// j ∈ [l], the choice bit x_j and v_{x_j,j} = H(t_j, j) with the hash instance
+// extracted from the transcript once the responses are bound to it. Any failure after the
 // F_COTe extension has run leaves the PRGs and the transcript ahead of the
 // sender's, so the receiver then refuses every further extension.
-func (r *Receiver) Extend(l int) (*ot.ReceiverOutput[Message], *RoundExtendP2P, error) {
+func (r *Receiver) Extend(l int) (*ot.ReceiverOutput, *RoundExtendP2P, error) {
 	if r.failed {
 		return nil, nil, ot.ErrRound.WithMessage("receiver aborted in an earlier extension")
 	}
@@ -67,7 +67,7 @@ func (r *Receiver) Extend(l int) (*ot.ReceiverOutput[Message], *RoundExtendP2P, 
 
 // extend is the body of Extend after validation; every error it returns
 // latches the receiver as failed.
-func (r *Receiver) extend(l int) (*ot.ReceiverOutput[Message], *RoundExtendP2P, error) {
+func (r *Receiver) extend(l int) (*ot.ReceiverOutput, *RoundExtendP2P, error) {
 	lPrime := l + sigma
 	m := l / sigma
 
@@ -86,37 +86,34 @@ func (r *Receiver) extend(l int) (*ot.ReceiverOutput[Message], *RoundExtendP2P, 
 	if err != nil {
 		return nil, nil, errs.Wrap(err).WithMessage("consistency check")
 	}
-	xBlocks, err := toBlocks(x)
-	if err != nil {
+	blocks := make([]bf128Impl.Element, m+1)
+	if err := toBlocks(blocks, x); err != nil {
 		return nil, nil, errs.Wrap(err).WithMessage("consistency check")
 	}
-	xResponse, err := universalHash(chi, xBlocks)
-	if err != nil {
+	var xResponse bf128Impl.Element
+	if err := universalHash(&xResponse, chi, blocks); err != nil {
 		return nil, nil, errs.Wrap(err).WithMessage("consistency check")
 	}
-	tResponse := make([]*bf128.FieldElement, len(t))
+	tResponse := make([]bf128Impl.Element, len(t))
 	for i, ti := range t {
-		tBlocks, err := toBlocks(ti)
-		if err != nil {
+		if err := toBlocks(blocks, ti); err != nil {
 			return nil, nil, errs.Wrap(err).WithMessage("consistency check, column %d", i)
 		}
-		tResponse[i], err = universalHash(chi, tBlocks)
-		if err != nil {
+		if err := universalHash(&tResponse[i], chi, blocks); err != nil {
 			return nil, nil, errs.Wrap(err).WithMessage("consistency check, column %d", i)
 		}
 	}
-	appendResponse(r.ctx.Transcript(), xResponse, tResponse)
+	appendResponse(r.ctx.Transcript(), &xResponse, tResponse)
 
 	// Randomisation of the first l rows; the last sigma rows only served the check.
-	hash, err := extractRandomiser(r.ctx.Transcript())
+	hash, err := extractHash(r.ctx.Transcript())
 	if err != nil {
 		return nil, nil, errs.Wrap(err).WithMessage("randomisation")
 	}
-	messages := make([]Message, l)
+	rows := coteOutput.Messages()
+	messages := make([]ot.Block, l)
 	for j := range l {
-		if messages[j], err = hash.hash(uint64(j), coteOutput.Messages()[j]); err != nil {
-			return nil, nil, errs.Wrap(err).WithMessage("randomisation, row %d", j)
-		}
+		hash.Hash(&messages[j], &rows[j], uint64(j))
 	}
 	output, err := ot.NewReceiverOutput(x[:l/8], messages)
 	if err != nil {

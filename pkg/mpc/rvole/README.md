@@ -9,8 +9,8 @@ the multiplication step of DKLs23 signing.
 The package is the OT-agnostic core: it consumes $ξ$ random OTs whose outputs are keys
 and turns them into the correlation. The OTs come from one of two subpackages, see
 "Instantiations" below: `softspoken` runs them as one `ot/extension/softspoken`
-extension over 128 base OTs, `mrr21` runs them directly as `ot/base/mrr21` base OTs
-with 256-bit messages.
+extension over 128 base OTs, `mrr21` runs them directly as `ot/base/mrr21` base OTs;
+both hand over 128-bit keys.
 
 The parameters follow Variant III of [Asharov26](https://eprint.iacr.org/2026/976),
 which keeps the structure of DKLs23 and repairs its analysis, and they also satisfy
@@ -44,7 +44,7 @@ Multiply: both keys k_j^0, k_j^1 of OT j                  k_j the received key o
 
 - **Random OTs.** The ξ random OTs have random choice bits that are Bob's $β$; DKLs23
   samples $β$ uniformly, so no derandomisation is needed. Each OT output key, 128 bits
-  from the extension or 256 bits from the base OTs, is expanded by cSHAKE256 into
+  from the extension and from the base OTs alike, is expanded by cSHAKE256 into
   the ℓ + ρ field elements of its row, so one choice bit governs a whole row by construction, which is the $F_{EOTE}(Z_q^{ℓ+ρ}, ξ)$ model the
   DKLs23 proof assumes.
 - **Gadget vector.** $g$ is derived from the session identifier and the parameters
@@ -87,7 +87,7 @@ Both subpackages wrap the core in numbered rounds, carry the OT messages and the
 |----------------|---------------------------------------------------------------------|-----------------------------------------------------------|
 | OTs            | one `Extend(ξ)` of `ot/extension/softspoken`                     | ξ `ot/base/mrr21` OTs in one round trip, no extension  |
 | Setup          | κ = 128 base OTs run earlier on the same session, roles reversed    | none                                                      |
-| OT output      | 128-bit key, cSHAKE256 expansion                                    | 256-bit key, cSHAKE256 expansion                          |
+| OT output      | 128-bit key, cSHAKE256 expansion                                    | 128-bit key, cSHAKE256 expansion                          |
 | Rounds         | Bob → Alice → Bob (three rounds, two messages)                      | Alice ∥ Bob → Alice → Bob (three rounds, three messages)  |
 | Cost at ℓ = 2  | about 16 ms for both parties on an M4 Max                           | about 1.1 s, dominated by the ξ POPF evaluations          |
 | Used by        | `dkls23/signing/softspoken`                                                | `dkls23/signing/mrr21`         |
@@ -138,7 +138,9 @@ signing-layer issues are handled in `dkls23/signing`.
   $Z_q^{ℓ+ρ}$ drawn by the functionality; the rows are pseudorandom at the key's
   level, 128 bits for the extension, which is the computational level of the whole
   stack.
-- Aborts caused by Alice's message are identifiable and attributed to her.
+- Aborts caused by Alice's message are identifiable and attributed to her: a message
+  that fails validation is tagged by the session runner
+  (`network.ValidateIncomingMessages`), a failed μ check by Bob himself.
 
 ## References
 <!-- paper[DKLs23]: docs/papers/2023-765_20231214_215030.pdf [Functionality 5.1; Protocol 5.2; Section 6, Claim 6.10] -->

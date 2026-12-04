@@ -28,16 +28,16 @@ type participant[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S alge
 }
 
 // Alice is the party with input a ∈ Z_q^ℓ. She is the OT sender: she holds
-// both outputs of every OT, of message type M.
-type Alice[M ot.Message, P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]] struct {
+// both outputs of every OT, as blocks.
+type Alice[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]] struct {
 	participant[P, B, S]
 
 	multiplied bool
 }
 
 // Bob is the party that receives a random b. He is the OT receiver: he holds
-// the choice bits β and one output per OT, of message type M.
-type Bob[M ot.Message, P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]] struct {
+// the choice bits β and one output per OT, as blocks.
+type Bob[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]] struct {
 	participant[P, B, S]
 
 	beta     ot.Choices
@@ -112,27 +112,27 @@ func (p *participant[P, B, S]) Suite() *Suite[P, B, S] {
 
 // NewAlice builds Alice's core on the two-party session ctx, drawing the
 // masking column from prng, which must be cryptographically secure.
-func NewAlice[M ot.Message, P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]](ctx *session.Context, suite *Suite[P, B, S], prng io.Reader) (*Alice[M, P, B, S], error) {
+func NewAlice[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]](ctx *session.Context, suite *Suite[P, B, S], prng io.Reader) (*Alice[P, B, S], error) {
 	p, err := newParticipant(ctx, suite, prng)
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("cannot create Alice")
 	}
-	return &Alice[M, P, B, S]{participant: p, multiplied: false}, nil
+	return &Alice[P, B, S]{participant: p, multiplied: false}, nil
 }
 
 // NewBob builds Bob's core on the two-party session ctx.
-func NewBob[M ot.Message, P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]](ctx *session.Context, suite *Suite[P, B, S], prng io.Reader) (*Bob[M, P, B, S], error) {
+func NewBob[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]](ctx *session.Context, suite *Suite[P, B, S], prng io.Reader) (*Bob[P, B, S], error) {
 	p, err := newParticipant(ctx, suite, prng)
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("cannot create Bob")
 	}
-	return &Bob[M, P, B, S]{participant: p, beta: nil, gamma: nil, chosen: false, finished: false}, nil
+	return &Bob[P, B, S]{participant: p, beta: nil, gamma: nil, chosen: false, finished: false}, nil
 }
 
 // ValidateInput checks that a is a well-formed input: exactly ℓ non-nil
 // elements of the suite's field. The instantiations call it before their OT
 // step, so that a bad input never advances the OT state or the transcript.
-func (alice *Alice[M, P, B, S]) ValidateInput(a []S) error {
+func (alice *Alice[P, B, S]) ValidateInput(a []S) error {
 	if len(a) != alice.suite.l {
 		return ErrInvalidArgument.WithMessage("input holds %d elements, expected %d", len(a), alice.suite.l)
 	}
@@ -153,7 +153,7 @@ func (alice *Alice[M, P, B, S]) ValidateInput(a []S) error {
 // this point must already bind the OT messages, and answers the consistency
 // check with η and μ. It returns the message for Bob and Alice's output c with
 // c_i = −Σ_j g_j·α_{j,i}⁰. It runs once per participant.
-func (alice *Alice[M, P, B, S]) Multiply(pairs [][2]M, a []S) (*MultiplyMessage[P, B, S], []S, error) {
+func (alice *Alice[P, B, S]) Multiply(pairs [][2]ot.Block, a []S) (*MultiplyMessage[P, B, S], []S, error) {
 	if alice.multiplied {
 		return nil, nil, ErrRound.WithMessage("Alice has already multiplied")
 	}
@@ -237,7 +237,7 @@ func (alice *Alice[M, P, B, S]) Multiply(pairs [][2]M, a []S) (*MultiplyMessage[
 // Choose is Bob's step once the ξ OTs have run: it takes his choice bits β and
 // the ξ received outputs, expands them into the rows γ_j ∈ Z_q^{ℓ+ρ} and
 // returns b = ⟨g, β⟩. It runs once per participant.
-func (bob *Bob[M, P, B, S]) Choose(choices ot.Choices, keys []M) (S, error) {
+func (bob *Bob[P, B, S]) Choose(choices ot.Choices, keys []ot.Block) (S, error) {
 	var nilS S
 	if bob.chosen {
 		return nilS, ErrRound.WithMessage("Bob has already chosen")
@@ -273,7 +273,7 @@ func (bob *Bob[M, P, B, S]) Choose(choices ot.Choices, keys []M) (S, error) {
 // d̃_j = γ_j + β_j·ã_j, verifies the consistency check and returns Bob's output
 // d with d_i = Σ_j g_j·d̃_{j,i}. A failed check is an identifiable abort
 // attributed to Alice. It runs once, after Choose.
-func (bob *Bob[M, P, B, S]) Finish(m *MultiplyMessage[P, B, S]) ([]S, error) {
+func (bob *Bob[P, B, S]) Finish(m *MultiplyMessage[P, B, S]) ([]S, error) {
 	if !bob.chosen || bob.finished {
 		return nil, ErrRound.WithMessage("Finish needs Choose first and runs once")
 	}
@@ -323,7 +323,7 @@ func (bob *Bob[M, P, B, S]) Finish(m *MultiplyMessage[P, B, S]) ([]S, error) {
 }
 
 // bitElement returns β_j as a field element.
-func (bob *Bob[M, P, B, S]) bitElement(j int) S {
+func (bob *Bob[P, B, S]) bitElement(j int) S {
 	bit := (bob.beta[j/8] >> (j % 8)) & 1
 	return bob.suite.field.FromUint64(uint64(bit))
 }

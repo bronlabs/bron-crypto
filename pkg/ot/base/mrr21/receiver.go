@@ -16,7 +16,7 @@ import (
 // round 1 it samples an exponent b_i per OT and sends the POPF φ_i programmed
 // on its choice bit c_i to m_{R,i} = b_i·G; in round 2 it derives its chosen
 // message r_{i,c_i} = KA.key2(b_i, m_S, i ‖ c_i) from the sender's m_S.
-type Receiver[M ot.Message, G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]] struct {
+type Receiver[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]] struct {
 	participant[G, S]
 
 	state receiverState[G, S]
@@ -31,17 +31,17 @@ type receiverState[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElemen
 	b       []S
 }
 
-// NewReceiver constructs a receiver for a batch of L OTs with messages of type
-// M over group, in the two-party session ctx, drawing its secret exponents from
+// NewReceiver constructs a receiver for a batch of L OTs with block messages
+// over group, in the two-party session ctx, drawing its secret exponents from
 // prng. It validates its inputs through newParticipant and starts at round 1.
-func NewReceiver[M ot.Message, G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]](ctx *session.Context, group algebra.PrimeGroup[G, S], l int, prng io.Reader) (*Receiver[M, G, S], error) {
+func NewReceiver[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]](ctx *session.Context, group algebra.PrimeGroup[G, S], l int, prng io.Reader) (*Receiver[G, S], error) {
 	p, err := newParticipant(ctx, group, l, prng)
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("cannot create OT receiver")
 	}
-	appendDomainSeparator[M](ctx, l)
+	appendDomainSeparator(ctx, l)
 
-	return &Receiver[M, G, S]{
+	return &Receiver[G, S]{
 		participant: p,
 		state:       receiverState[G, S]{round: 1}, //nolint:exhaustruct // populated in round 1
 	}, nil
@@ -49,7 +49,7 @@ func NewReceiver[M ot.Message, G algebra.PrimeGroupElement[G, S], S algebra.Prim
 
 // Round1 takes the L packed choice bits, samples b_i and programs φ_i on
 // (c_i, b_i·G) for every OT. Programming is not constant time in c_i.
-func (r *Receiver[M, G, S]) Round1(choices ot.Choices) (*ReceiverRound1P2P[M, G, S], error) {
+func (r *Receiver[G, S]) Round1(choices ot.Choices) (*ReceiverRound1P2P[G, S], error) {
 	if r.state.round != 1 {
 		return nil, ot.ErrRound.WithMessage("running round 1 but receiver expected round %d", r.state.round)
 	}
@@ -82,12 +82,12 @@ func (r *Receiver[M, G, S]) Round1(choices ot.Choices) (*ReceiverRound1P2P[M, G,
 	r.state.b = b
 	r.participant.state.phi = phi
 	r.state.round.IncrementBy(1)
-	return &ReceiverRound1P2P[M, G, S]{Phis: phi}, nil
+	return &ReceiverRound1P2P[G, S]{Phis: phi}, nil
 }
 
 // Round2 validates m_S, binds the exchange to the transcript and derives the
 // chosen message of every OT.
-func (r *Receiver[M, G, S]) Round2(r1 *SenderRound1P2P[M, G, S]) (*ot.ReceiverOutput[M], error) {
+func (r *Receiver[G, S]) Round2(r1 *SenderRound1P2P[G, S]) (*ot.ReceiverOutput, error) {
 	if r.state.round != 2 {
 		return nil, ot.ErrRound.WithMessage("running round 2 but receiver expected round %d", r.state.round)
 	}
@@ -105,10 +105,10 @@ func (r *Receiver[M, G, S]) Round2(r1 *SenderRound1P2P[M, G, S]) (*ot.ReceiverOu
 		return nil, errs.Wrap(err).WithMessage("round 2")
 	}
 
-	messages := make([]M, r.l)
+	messages := make([]ot.Block, r.l)
 	for i := range r.l {
 		ci := (r.state.choices[i/8] >> (i % 8)) & 0b1
-		messages[i], err = deriveKey[M](deriveKeyAgreementTag(i, ci), r.state.b[i], r.participant.state.ms, salt)
+		messages[i], err = deriveKey(deriveKeyAgreementTag(i, ci), r.state.b[i], r.participant.state.ms, salt)
 		if err != nil {
 			return nil, errs.Wrap(err).WithMessage("cannot derive message of OT %d", i)
 		}

@@ -18,11 +18,13 @@ We follow the designs from:
   receiver's columns are bound to it instead of being sent by the sender, which makes
   the extension one message, and the statistical parameter s of the figure is raised
   to κ because the receiver can brute-force a convenient challenge. The same
-  random-oracle model covers the randomisation hash $H$, instantiated with cSHAKE256
-  salted from the transcript.
+  random-oracle model covers the randomisation hash $H$, instantiated with
+  `ot.TCCRHash` (SHA-256) and an instance identifier extracted from the transcript.
 
-Derandomisation into chosen-message or correlated OT is not part of this package; it
-is the usual transformation of KOS15 Figure 9 (and MR19) and is done by the caller.
+Derandomisation is not part of this package and is done by the caller: chosen or
+correlated sender messages follow KOS15 Figure 9, which keeps the receiver's choice
+bits random; chosen choice bits take the usual extra bit per OT from the receiver,
+$x_j ⊕ c_j$, on which the sender swaps its pair (MR19, Section 3).
 
 ## Protocol
 
@@ -52,22 +54,31 @@ Extend(ℓ):  ℓ' = ℓ + σ, m = ℓ/σ
 ```
 
 - **Consistency check.** The ℓ' bits of every column are split into m + 1 blocks of
-  σ bits read as elements of $F_{2^{128}}$ (`bf128`), and the universal hash
+  σ bits read as elements of $F_{2^{128}}$ (`bf128/impl`, little-endian), and the universal hash
   $h_χ(v̂) = Σ_{j=1}^{m} v̂_j χ_j + v̂_{m+1}$ is applied to x and to every column. The
   last block is random and enters with coefficient 1, so x̄ reveals nothing about the
   first ℓ choice bits, and those σ rows are discarded. A receiver that used different
-  choice vectors in different columns passes with probability at most $2^{-σ}$ per
-  attempt. The receiver's responses are bound to the transcript after χ is derived.
-- **Randomisation.** The surviving ℓ rows are hashed with $H(j, x) = cSHAKE256(j ‖ x)$
-  under a 256-bit salt extracted from the transcript after the columns and the
-  responses are bound to it, so every output is bound to the session and to the whole
-  exchange so far, and no (salt, j) pair repeats across sessions or extensions. The
-  two hashes of one OT, on $q_j$ and $q_j ⊕ Δ$, share $j$ by design; that is the
-  correlation the notion covers. The output is truncated to the 128-bit `Message`.
+  choice vectors in different columns passes only by guessing the bits of $Δ$ in the
+  columns where it lied, with probability $2^{-k}$ for $k$ lies, and a pass then reveals
+  those $k$ bits of $Δ$: the selective-failure leakage of KOS15 Section 3.1 and
+  SoftSpokenOT Section 4, which is why a failed check latches the participant and the
+  base OTs, and with them $Δ$, are fresh per participant pair. Any other deviation
+  passes with probability at most $2^{-σ}$. The receiver's responses are bound to the
+  transcript after χ is derived.
+- **Randomisation.** The surviving ℓ rows are hashed with `ot.TCCRHash`, the
+  multi-instance tweakable circular correlation robust hash of the `ot` package,
+  one instance per extension whose 128-bit identifier is extracted from the
+  transcript after the columns and the responses are bound to it, so every output
+  is bound to the session and to the whole exchange so far and no (instance, j) pair
+  repeats across sessions or extensions. The OT index $j$ is the tweak: the two
+  hashes of one OT, on $q_j$ and $q_j ⊕ Δ$, share it by design, which is the
+  multiplicity μ = 2 of the hash's bound and the correlation the notion covers.
 - **Messages.** `RoundExtendP2P` carries the `iknp03` columns and the responses x̄ and
-  t̄¹..t̄^κ. It validates its origin, the columns (through `iknp03`), that ℓ' is a
-  multiple of σ of at least 2σ, and that exactly κ responses are present; the
-  responses are parsed as field elements of exactly 128 bits.
+  t̄¹..t̄^κ. It validates the columns (through `iknp03`), that ℓ' is a multiple of σ
+  of at least 2σ, and that exactly κ responses are present; the responses are parsed
+  as field elements of exactly 128 bits. Its origin is checked by the session runner,
+  which calls `Validate` with the sender's identity
+  (`network.ValidateIncomingMessages`); `Extend` re-validates the contents.
 - **Aborts and state.** A failed check is an identifiable abort attributed to the
   receiver, evaluated for all columns before deciding. Any failure after the
   `iknp03` extension has run leaves the PRG streams and the transcript ahead of the
@@ -75,9 +86,9 @@ Extend(ℓ):  ℓ' = ℓ + σ, m = ℓ/σ
 
 ### Outputs
 
-The receiver obtains a `ot.ReceiverOutput[Message]` with its ℓ random choice bits
-and messages, the sender a `ot.SenderOutput[Message]` with both messages of every
-OT, where `Message = ot.Message128`. The package is fixed to κ = 128: 128 base OTs
+The receiver obtains a `ot.ReceiverOutput` with its ℓ random choice bits and
+messages, the sender a `ot.SenderOutput` with both messages of every OT, each an
+`ot.Block`. The package is fixed to κ = 128: 128 base OTs
 with 128-bit seeds, 128-bit rows and Δ, and 128-bit outputs.
 
 ## Differences from the papers
@@ -88,19 +99,23 @@ with 128-bit seeds, 128-bit rows and Δ, and 128-bit outputs.
 - The choice bits are random, as in a random OT; the figure's chosen bits are obtained
   by derandomisation outside this package.
 - The abort is identifiable; the figure only says "output Abort".
-- The hash key is a fixed constant rather than a per-session value.
+- The hash is keyed per extension by an instance identifier extracted from the
+  transcript, where the figure uses one fixed $H$.
 
 ## Best-effort constant time
 
 The code of this package is written in a best-effort mode to be constant time:
 1. The check compares the sender's values against the receiver's responses with
-   `bf128.Select` and `crypto/subtle.ConstantTimeCompare`, folds the verdict over all
-   κ columns and aborts only afterwards, so the abort does not reveal which column
+   the masked `Select` and `Equal` of `bf128/impl`, folds the verdict over all κ
+   columns and aborts only afterwards, so the abort does not reveal which column
    failed.
-2. Column arithmetic uses `crypto/subtle.XORBytes`; the field arithmetic of the check
-   is that of `bf128`.
-3. The PRG and the hash are cSHAKE256; Keccak has no data-dependent branches or
-   table lookups, so both are constant time in software.
+2. Column arithmetic uses `crypto/subtle.XORBytes` and `ot.Block`; the field
+   arithmetic of the check is that of `bf128/impl`, each column's universal hash
+   being one dot product with a single reduction into a reused scratch slice, so
+   the check allocates nothing per OT.
+3. The hash is `ot.TCCRHash`, SHA-256, constant time on every platform. The PRG of
+   `iknp03` is AES-128-CTR, constant time only where Go uses hardware AES; see its
+   README.
 4. The base OT of `mrr21` is not constant time in the choice bits, which here are Δ;
    see its README.
 

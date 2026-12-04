@@ -18,10 +18,10 @@ type MultiplyMessage[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S 
 	Mu     []byte `cbor:"mu"`
 }
 
-// ValidateMultiply checks that the message comes from Bob's counterparty and
-// that it carries ξ rows of ℓ + ρ field elements, ρ values η and a full-length
+// ValidateMultiply checks that from, the identity the session runner
+// authenticated, is Bob's counterparty and that the message carries ξ rows of ℓ + ρ field elements, ρ values η and a full-length
 // μ.
-func (bob *Bob[M, P, B, S]) ValidateMultiply(m *MultiplyMessage[P, B, S], from sharing.ID) error {
+func (bob *Bob[P, B, S]) ValidateMultiply(m *MultiplyMessage[P, B, S], from sharing.ID) error {
 	if m == nil {
 		return ErrValidation.WithMessage("message must not be nil")
 	}

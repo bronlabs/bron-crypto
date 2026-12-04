@@ -14,14 +14,13 @@ import (
 	"github.com/bronlabs/bron-crypto/pkg/mpc/signatures/ecdsa/dkls23/signing"
 	"github.com/bronlabs/bron-crypto/pkg/network"
 	"github.com/bronlabs/bron-crypto/pkg/ot/base/mrr21"
-	"github.com/bronlabs/bron-crypto/pkg/ot/extension/iknp03"
 	"github.com/bronlabs/bron-crypto/pkg/signatures/ecdsa"
 )
 
 const (
 	transcriptLabel = "BRON_CRYPTO-DKLS23-SIGNING-SOFTSPOKEN-"
 	// baseOTCount is κ, the number of base OTs seeding one OT extension; their
-	// messages are the extension's 128-bit PRG seeds, iknp03.Seed.
+	// messages are the extension's 128-bit PRG seeds, one ot.Block each.
 	baseOTCount = 128
 )
 
@@ -34,8 +33,8 @@ type Cosigner[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra
 
 	aliceCtx        map[sharing.ID]*session.Context
 	bobCtx          map[sharing.ID]*session.Context
-	baseOTReceivers map[sharing.ID]*mrr21.Receiver[iknp03.Seed, P, S]
-	baseOTSenders   map[sharing.ID]*mrr21.Sender[iknp03.Seed, P, S]
+	baseOTReceivers map[sharing.ID]*mrr21.Receiver[P, S]
+	baseOTSenders   map[sharing.ID]*mrr21.Sender[P, S]
 	alice           map[sharing.ID]*rvole_softspoken.Alice[P, B, S]
 	bob             map[sharing.ID]*rvole_softspoken.Bob[P, B, S]
 }
@@ -54,8 +53,8 @@ func NewCosigner[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S alge
 		round:           1,
 		aliceCtx:        make(map[sharing.ID]*session.Context),
 		bobCtx:          make(map[sharing.ID]*session.Context),
-		baseOTReceivers: make(map[sharing.ID]*mrr21.Receiver[iknp03.Seed, P, S]),
-		baseOTSenders:   make(map[sharing.ID]*mrr21.Sender[iknp03.Seed, P, S]),
+		baseOTReceivers: make(map[sharing.ID]*mrr21.Receiver[P, S]),
+		baseOTSenders:   make(map[sharing.ID]*mrr21.Sender[P, S]),
 		alice:           make(map[sharing.ID]*rvole_softspoken.Alice[P, B, S]),
 		bob:             make(map[sharing.ID]*rvole_softspoken.Bob[P, B, S]),
 	}
@@ -65,7 +64,7 @@ func NewCosigner[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S alge
 		if err != nil {
 			return nil, errs.Wrap(err).WithMessage("cannot create the Alice session with %d", id)
 		}
-		c.baseOTReceivers[id], err = mrr21.NewReceiver[iknp03.Seed, P, S](c.aliceCtx[id], suite.Curve(), baseOTCount, prng)
+		c.baseOTReceivers[id], err = mrr21.NewReceiver[P, S](c.aliceCtx[id], suite.Curve(), baseOTCount, prng)
 		if err != nil {
 			return nil, errs.Wrap(err).WithMessage("cannot create the base-OT receiver for %d", id)
 		}
@@ -74,7 +73,7 @@ func NewCosigner[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S alge
 		if err != nil {
 			return nil, errs.Wrap(err).WithMessage("cannot create the Bob session with %d", id)
 		}
-		c.baseOTSenders[id], err = mrr21.NewSender[iknp03.Seed, P, S](c.bobCtx[id], suite.Curve(), baseOTCount, prng)
+		c.baseOTSenders[id], err = mrr21.NewSender[P, S](c.bobCtx[id], suite.Curve(), baseOTCount, prng)
 		if err != nil {
 			return nil, errs.Wrap(err).WithMessage("cannot create the base-OT sender for %d", id)
 		}

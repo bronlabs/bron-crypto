@@ -21,7 +21,7 @@
 // This package is the OT-agnostic core: Alice masks her input into Bob's rows
 // and answers the check, Bob chooses rows and verifies. The OTs are supplied by
 // the subpackages: softspoken runs the ξ OTs as one SoftSpokenOT extension over
-// 128 base OTs, mrr21 runs them as ξ one-round-trip MRR21 base OTs with 256-bit
-// messages and no extension. Alice inputs a ∈ Z_q^ℓ and receives c; Bob
+// 128 base OTs, mrr21 runs them as ξ one-round-trip MRR21 base OTs with 128-bit
+// keys and no extension. Alice inputs a ∈ Z_q^ℓ and receives c; Bob
 // receives a random b and d with c_i + d_i = a_i·b.
 package rvole

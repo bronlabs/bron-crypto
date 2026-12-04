@@ -2,7 +2,7 @@
 
 This package instantiates the random vector OLE core of `mpc/rvole` with base OTs
 alone: the $ξ$ OTs of one rVOLE are one batch of the one-round-trip endemic OT of
-`ot/base/mrr21` with 256-bit messages, and there is no OT extension.
+`ot/base/mrr21` with 128-bit keys, and there is no OT extension.
 
 ## Protocol
 
@@ -26,7 +26,7 @@ Round2: finish the OTs on the POPFs, both keys           Round2: finish the OTs 
   `MultiplyMessage`. The round-1 wrappers check the sender and delegate to the base
   OT's own validation.
 - `NewAlice(ctx, suite, prng)` and `NewBob(ctx, suite, prng)` need no setup: the base
-  OT participants are created inside, for $ξ$ OTs with `Message256` outputs.
+  OT participants are created inside, for $ξ$ OTs with block outputs.
 - `Alice.Round2` checks that $a$ has exactly ℓ entries before completing the OTs.
 
 ## Security notes
@@ -43,9 +43,9 @@ Round2: finish the OTs on the POPFs, both keys           Round2: finish the OTs 
   for, and every output is its own HKDF-SHA256 derivation bound to the session's
   transcript salt. The random-oracle and tagged-KA assumptions are those of the base
   OT's README.
-- **256-bit messages.** Each key is expanded by cSHAKE256 into its row, so the rows
-  carry the full 256 bits of entropy of the OT output; the key agreement and the field
-  keep the protocol's computational level at 128 bits.
+- **128-bit keys.** Each key is expanded by cSHAKE256 into its row; a 128-bit key
+  gives the row the computational level of the key agreement and of the whole stack,
+  the same as on the extension path.
 - **Cost.** Each party evaluates $ξ$ = 1792 POPFs, about 1.1 s for both parties
   sequentially at ℓ = 2 on an M4 Max against 16 ms for the `softspoken`
   instantiation; `BenchmarkRVOLE` measures it. Bob's message carries

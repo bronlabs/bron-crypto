@@ -22,9 +22,9 @@ func validateSession(ctx *session.Context) (sharing.ID, error) {
 }
 
 // validateBaseCount checks that the base OTs number exactly κ, the width of
-// the output rows and of Δ, which the output message type M fixes.
-func validateBaseCount[M ot.Message](count int) error {
-	if kappa := ot.MessageBitLen[M](); count != kappa {
+// the output rows and of Δ: BlockBits.
+func validateBaseCount(count int) error {
+	if kappa := ot.BlockBits; count != kappa {
 		return ot.ErrInvalidArgument.WithMessage("%d base OTs, expected %d for %d-bit rows", count, kappa, kappa)
 	}
 	return nil
