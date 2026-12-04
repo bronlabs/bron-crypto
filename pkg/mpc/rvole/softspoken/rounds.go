@@ -7,6 +7,7 @@ import (
 
 	"github.com/bronlabs/bron-crypto/pkg/base"
 	"github.com/bronlabs/bron-crypto/pkg/base/ct"
+	"github.com/bronlabs/bron-crypto/pkg/mpc/rvole"
 )
 
 // Round1 executes protocol round 1.
@@ -28,21 +29,19 @@ func (bob *Bob[P, B, S]) Round1() (r1 *Round1P2P[P, B, S], b S, err error) {
 	if receiverOutput.InferredXi() != bob.xi {
 		return nil, nilS, ErrValidation.WithMessage("OT receiver output xi mismatch: got %d, expected %d", receiverOutput.InferredXi(), bob.xi)
 	}
-	if receiverOutput.InferredL() != bob.suite.l+bob.rho {
-		return nil, nilS, ErrValidation.WithMessage("OT receiver output l mismatch: got %d, expected %d", receiverOutput.InferredL(), bob.suite.l+bob.rho)
+	if receiverOutput.InferredL() != 1 {
+		return nil, nilS, ErrValidation.WithMessage("OT receiver output l mismatch: got %d, expected 1", receiverOutput.InferredL())
 	}
 	if receiverOutput.InferredMessageBytesLen() == 0 {
 		return nil, nilS, ErrValidation.WithMessage("OT receiver output has inconsistent or empty message byte lengths")
 	}
 	bob.beta = receiverOutput.Choices
 	bob.gamma = make([][]S, len(receiverOutput.Messages))
-	for xi, messages := range receiverOutput.Messages {
-		bob.gamma[xi] = make([]S, len(messages))
-		for l, message := range messages {
-			bob.gamma[xi][l], err = bob.suite.field.Hash(message)
-			if err != nil {
-				return nil, nilS, errs.Wrap(err).WithMessage("cannot hash to curve message")
-			}
+	for j, messages := range receiverOutput.Messages {
+		// The whole row γ_j comes from the one key OT j delivered.
+		bob.gamma[j], err = rvole.ExpandRow(bob.suite.field, messages[0], bob.suite.l+bob.rho)
+		if err != nil {
+			return nil, nilS, errs.Wrap(err).WithMessage("cannot expand row %d", j)
 		}
 	}
 
@@ -70,6 +69,9 @@ func (alice *Alice[P, B, S]) Round2(r1 *Round1P2P[P, B, S], a []S) (*Round2P2P[P
 	if err := r1.Validate(alice, alice.copartyID); err != nil {
 		return nil, nil, errs.Wrap(err).WithMessage("invalid message")
 	}
+	if err := alice.validateInput(a); err != nil {
+		return nil, nil, errs.Wrap(err).WithMessage("invalid input")
+	}
 
 	senderOutput, err := alice.sender.Round2(r1.OtR1)
 	if err != nil {
@@ -78,26 +80,19 @@ func (alice *Alice[P, B, S]) Round2(r1 *Round1P2P[P, B, S], a []S) (*Round2P2P[P
 	if senderOutput.InferredXi() != alice.xi {
 		return nil, nil, ErrValidation.WithMessage("OT sender output xi mismatch: got %d, expected %d", senderOutput.InferredXi(), alice.xi)
 	}
-	if senderOutput.InferredL() != alice.suite.l+alice.rho {
-		return nil, nil, ErrValidation.WithMessage("OT sender output l mismatch: got %d, expected %d", senderOutput.InferredL(), alice.suite.l+alice.rho)
+	if senderOutput.InferredL() != 1 {
+		return nil, nil, ErrValidation.WithMessage("OT sender output l mismatch: got %d, expected 1", senderOutput.InferredL())
 	}
 	if senderOutput.InferredMessageBytesLen() == 0 {
 		return nil, nil, ErrValidation.WithMessage("OT sender output has inconsistent or empty message byte lengths")
 	}
 	alice.alpha = make([][2][]S, len(senderOutput.Messages))
-	for xi, messages := range senderOutput.Messages {
-		alice.alpha[xi][0] = make([]S, len(messages[0]))
-		alice.alpha[xi][1] = make([]S, len(messages[1]))
-		for l, message := range messages[0] {
-			alice.alpha[xi][0][l], err = alice.suite.field.Hash(message)
+	for j, messages := range senderOutput.Messages {
+		// Both rows α_j^0, α_j^1 come from the two keys of OT j.
+		for c := range 2 {
+			alice.alpha[j][c], err = rvole.ExpandRow(alice.suite.field, messages[c][0], alice.suite.l+alice.rho)
 			if err != nil {
-				return nil, nil, errs.Wrap(err).WithMessage("cannot hash to field message")
-			}
-		}
-		for l, message := range messages[1] {
-			alice.alpha[xi][1][l], err = alice.suite.field.Hash(message)
-			if err != nil {
-				return nil, nil, errs.Wrap(err).WithMessage("cannot hash to field message")
+				return nil, nil, errs.Wrap(err).WithMessage("cannot expand row %d, branch %d", j, c)
 			}
 		}
 	}

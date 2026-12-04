@@ -226,5 +226,8 @@ func (c *Cosigner[P, B, S]) Round4(r3b network.RoundMessages[*Round3Broadcast[P,
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("cannot create partial signature")
 	}
+	c.state.nonce = bigR
+
+	c.state.round++
 	return partialSignature, nil
 }
