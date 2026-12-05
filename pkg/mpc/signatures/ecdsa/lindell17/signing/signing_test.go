@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto"
 	"fmt"
+	"io"
 	"slices"
 	"testing"
 
@@ -16,13 +17,13 @@ import (
 	"github.com/bronlabs/bron-crypto/pkg/base/curves"
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/k256"
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/p256"
+	ds "github.com/bronlabs/bron-crypto/pkg/base/datastructures"
 	"github.com/bronlabs/bron-crypto/pkg/base/datastructures/hashmap"
 	"github.com/bronlabs/bron-crypto/pkg/base/datastructures/hashset"
 	"github.com/bronlabs/bron-crypto/pkg/base/nt/num"
 	"github.com/bronlabs/bron-crypto/pkg/base/prng/pcg"
 	"github.com/bronlabs/bron-crypto/pkg/base/utils/sliceutils"
 	"github.com/bronlabs/bron-crypto/pkg/commitments"
-	"github.com/bronlabs/bron-crypto/pkg/encryption"
 	"github.com/bronlabs/bron-crypto/pkg/encryption/paillier"
 	session_testutils "github.com/bronlabs/bron-crypto/pkg/mpc/session/testutils"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing"
@@ -143,7 +144,7 @@ func TestHappyPathNonIdealNonThresholdCNF(t *testing.T) {
 	curve := k256.NewCurve()
 	suite, err := ecdsa.NewSuite(curve, crypto.SHA256.New)
 	require.NoError(t, err)
-	dealtShards, publicKey, err := trusted_dealer.DealRandom(curve, accessStructure, 1024, pcg.NewRandomised())
+	dealtShards, publicKey, err := trusted_dealer.DealRandom(curve, accessStructure, 1280, pcg.NewRandomised())
 	require.NoError(t, err)
 
 	shards := make(map[sharing.ID]*lindell17.Shard[*k256.Point, *k256.BaseFieldElement, *k256.Scalar], dealtShards.Size())
@@ -170,7 +171,7 @@ func TestNewCosignerRejectsInexactTwoPartyContext(t *testing.T) {
 	shareholders := sharing.NewOrdinalShareholderSet(3)
 	accessStructure, err := threshold.NewThresholdAccessStructure(2, shareholders)
 	require.NoError(t, err)
-	shards, _, err := trusted_dealer.DealRandom(curve, accessStructure, 1024, prng)
+	shards, _, err := trusted_dealer.DealRandom(curve, accessStructure, 1280, prng)
 	require.NoError(t, err)
 	shard1, ok := shards.Get(1)
 	require.True(t, ok)
@@ -204,7 +205,10 @@ func TestNewCosignerRejectsInexactTwoPartyContext(t *testing.T) {
 	}
 	malformedAuxiliaryInfo, err := lindell17.NewAuxiliaryInfo(
 		shard2.PaillierSecretKey(),
+		shard2.CommitmentKey(),
+		shard2.EncryptedShare(),
 		shard2.PaillierPublicKeys(),
+		shard2.CommitmentKeys(),
 		malformedEncryptedShares.Freeze(),
 	)
 	require.NoError(t, err)
@@ -227,7 +231,7 @@ func TestNewCosignerRequiresStraightLineCompiler(t *testing.T) {
 	shareholders := sharing.NewOrdinalShareholderSet(2)
 	accessStructure, err := threshold.NewThresholdAccessStructure(2, shareholders)
 	require.NoError(t, err)
-	shards, _, err := trusted_dealer.DealRandom(curve, accessStructure, 1024, prng)
+	shards, _, err := trusted_dealer.DealRandom(curve, accessStructure, 1280, prng)
 	require.NoError(t, err)
 	primaryShard, ok := shards.Get(1)
 	require.True(t, ok)
@@ -259,123 +263,6 @@ func TestMessageToScalarRejectsNilSuite(t *testing.T) {
 		_, err := signing.MessageToScalar[*p256.Point, *p256.BaseFieldElement, *p256.Scalar](nil, []byte("message"))
 		require.ErrorIs(t, err, signing.ErrInvalidArgument)
 	})
-}
-
-func TestCalcC3ConvertsLiftedMSPComponentsWithoutAggregatedScaling(t *testing.T) {
-	t.Parallel()
-
-	prng := pcg.NewRandomised()
-	curve := k256.NewCurve()
-	field := curve.ScalarField()
-	secretKey, err := paillier.SampleSecretKey(1024, prng)
-	require.NoError(t, err)
-	publicKey := secretKey.Public()
-
-	components := []*k256.Scalar{
-		field.FromUint64(5),
-		field.FromUint64(11),
-		field.FromUint64(17),
-	}
-	coefficients := []*k256.Scalar{
-		field.One().Neg(),
-		field.FromUint64(2),
-		field.FromUint64(7),
-	}
-	q, err := num.Z().FromCardinal(curve.Order())
-	require.NoError(t, err)
-	twoQ := q.Mul(num.Z().FromUint64(2))
-	encryptedComponents := make([]*paillier.Ciphertext, len(components))
-	for i, component := range components {
-		componentInt, err := num.Z().FromUnsignedNumeric(component)
-		require.NoError(t, err)
-		liftedComponent := twoQ.Add(componentInt)
-		require.True(t, q.Compare(liftedComponent).IsLessThan(), "component must exercise a non-canonical q-lift")
-		plaintext, err := paillier.NewPlaintextSymmetric(liftedComponent, publicKey.PlaintextGroup().Modulus())
-		require.NoError(t, err)
-		encryptedComponents[i], _, err = encryption.Encrypt(plaintext, publicKey, prng)
-		require.NoError(t, err)
-	}
-
-	k2 := field.FromUint64(3)
-	mPrime := field.FromUint64(13)
-	r := field.FromUint64(19)
-	secondaryShare := field.FromUint64(23)
-	secondaryZeroShare := field.FromUint64(29)
-	refreshedSecondaryShare := secondaryShare.Add(secondaryZeroShare)
-	primaryZeroShare := secondaryZeroShare.Neg()
-	c3, err := signing.CalcC3(
-		k2,
-		mPrime,
-		r,
-		refreshedSecondaryShare,
-		primaryZeroShare,
-		curve.Order(),
-		publicKey,
-		encryptedComponents,
-		coefficients,
-		prng,
-	)
-	require.NoError(t, err)
-
-	plaintext, err := secretKey.Decrypt(c3)
-	require.NoError(t, err)
-	integer := plaintext.Normalise()
-	actual, err := field.FromBytesBEReduce(integer.Abs().BytesBE())
-	require.NoError(t, err)
-	if integer.IsNegative() {
-		actual = actual.Neg()
-	}
-	primaryShare := field.Zero()
-	for i, component := range components {
-		primaryShare = primaryShare.Add(coefficients[i].Mul(component))
-	}
-	k2Inv, err := k2.TryInv()
-	require.NoError(t, err)
-	expected := k2Inv.Mul(mPrime.Add(r.Mul(primaryShare.Add(secondaryShare))))
-	require.True(t, actual.Equal(expected))
-
-	_, err = signing.CalcC3(
-		k2,
-		mPrime,
-		r,
-		refreshedSecondaryShare,
-		primaryZeroShare,
-		curve.Order(),
-		publicKey,
-		encryptedComponents,
-		coefficients[:len(coefficients)-1],
-		prng,
-	)
-	require.ErrorIs(t, err, signing.ErrInvalidArgument)
-}
-
-func TestCalcC3RejectsPaillierModulusBelowNoWrapBound(t *testing.T) {
-	t.Parallel()
-
-	prng := pcg.NewRandomised()
-	curve := k256.NewCurve()
-	field := curve.ScalarField()
-	secretKey, err := paillier.SampleSecretKey(512, prng)
-	require.NoError(t, err)
-	publicKey := secretKey.Public()
-	plaintext, err := paillier.NewPlaintextSymmetric(num.Z().FromUint64(1), publicKey.PlaintextGroup().Modulus())
-	require.NoError(t, err)
-	ciphertext, _, err := encryption.Encrypt(plaintext, publicKey, prng)
-	require.NoError(t, err)
-
-	_, err = signing.CalcC3(
-		field.FromUint64(3),
-		field.FromUint64(5),
-		field.FromUint64(7),
-		field.FromUint64(11),
-		field.FromUint64(13),
-		curve.Order(),
-		publicKey,
-		[]*paillier.Ciphertext{ciphertext},
-		[]*k256.Scalar{field.One()},
-		prng,
-	)
-	require.ErrorIs(t, err, signing.ErrInvalidArgument)
 }
 
 func TestSigningRejectsNullNIZKProof(t *testing.T) {
@@ -421,26 +308,273 @@ func TestSigningRejectsNullNIZKProof(t *testing.T) {
 	})
 }
 
+// TestPrimaryRejectsMalformedPartialSignature checks that the primary
+// rejects a tampered round-4 message on the proof, attributing the failure
+// to the secondary, before it decrypts anything.
+func TestPrimaryRejectsMalformedPartialSignature(t *testing.T) {
+	t.Parallel()
+
+	message := []byte("partial signature proof")
+	run := func(t *testing.T, tamper func(*signing.Round4OutputP2P[*k256.Point, *k256.BaseFieldElement, *k256.Scalar])) error {
+		t.Helper()
+		primary, secondary := newK256FischlinCosigners(t)
+		round1Output, err := primary.Round1()
+		require.NoError(t, err)
+		round2Output, err := secondary.Round2(round1Output)
+		require.NoError(t, err)
+		round3Output, err := primary.Round3(round2Output)
+		require.NoError(t, err)
+		round4Output, err := secondary.Round4(round3Output, message)
+		require.NoError(t, err)
+		tamper(round4Output)
+		var round5Err error
+		require.NotPanics(t, func() {
+			_, round5Err = primary.Round5(round4Output, message)
+		})
+		return round5Err
+	}
+
+	t.Run("honest", func(t *testing.T) {
+		t.Parallel()
+		require.NoError(t, run(t, func(*signing.Round4OutputP2P[*k256.Point, *k256.BaseFieldElement, *k256.Scalar]) {}))
+	})
+	t.Run("null proof", func(t *testing.T) {
+		t.Parallel()
+		err := run(t, func(out *signing.Round4OutputP2P[*k256.Point, *k256.BaseFieldElement, *k256.Scalar]) {
+			out.Proof = []byte{0xf6}
+		})
+		require.ErrorIs(t, err, proofs.ErrInvalidArgument)
+		requireAttributedToSecondary(t, err)
+	})
+	t.Run("missing proof", func(t *testing.T) {
+		t.Parallel()
+		err := run(t, func(out *signing.Round4OutputP2P[*k256.Point, *k256.BaseFieldElement, *k256.Scalar]) {
+			out.Proof = nil
+		})
+		require.ErrorIs(t, err, signing.ErrValidation)
+		requireAttributedToSecondary(t, err)
+	})
+	t.Run("truncated proof", func(t *testing.T) {
+		t.Parallel()
+		err := run(t, func(out *signing.Round4OutputP2P[*k256.Point, *k256.BaseFieldElement, *k256.Scalar]) {
+			out.Proof = slices.Clone(out.Proof[:len(out.Proof)-1])
+		})
+		requireAttributedToSecondary(t, err)
+	})
+	t.Run("tampered ciphertext", func(t *testing.T) {
+		t.Parallel()
+		err := run(t, func(out *signing.Round4OutputP2P[*k256.Point, *k256.BaseFieldElement, *k256.Scalar]) {
+			publicKey, err := paillier.NewPublicKey(out.C3.Group())
+			require.NoError(t, err)
+			one, err := paillier.NewPlaintext(publicKey.PlaintextGroup().One())
+			require.NoError(t, err)
+			out.C3, err = publicKey.Shift(out.C3, one)
+			require.NoError(t, err)
+		})
+		require.ErrorIs(t, err, proofs.ErrVerificationFailed)
+		requireAttributedToSecondary(t, err)
+	})
+}
+
+// TestPrimaryRejectsPartialSignatureForAnotherMessage checks that the
+// partial-signature proof binds the message: a round-4 output produced for
+// one message is rejected in round 5 for another, before anything is
+// decrypted, with the failure attributed to the secondary.
+func TestPrimaryRejectsPartialSignatureForAnotherMessage(t *testing.T) {
+	t.Parallel()
+
+	primary, secondary := newK256FischlinCosigners(t)
+	round4Output := runToRound4(t, primary, secondary, []byte("signed message"))
+	_, err := primary.Round5(round4Output, []byte("another message"))
+	require.ErrorIs(t, err, proofs.ErrVerificationFailed)
+	requireAttributedToSecondary(t, err)
+}
+
+// TestPrimaryRejectsPartialSignatureFromAnotherSession checks that the
+// partial-signature proof binds the session: a round-4 output produced in a
+// parallel session on the same shards, for the same message, is rejected by
+// the primary of the other session, before anything is decrypted. Both the
+// session identifier and R2 differ between the two sessions, while the
+// ciphertext passes the group-membership check because the Paillier key is
+// the same.
+func TestPrimaryRejectsPartialSignatureFromAnotherSession(t *testing.T) {
+	t.Parallel()
+
+	message := []byte("same message in both sessions")
+	shards := newK256TwoOfTwoShards(t, 1280)
+	primary, secondary := newK256FischlinSession(t, shards)
+	otherPrimary, otherSecondary := newK256FischlinSession(t, shards)
+	round4Output := runToRound4(t, primary, secondary, message)
+	otherRound4Output := runToRound4(t, otherPrimary, otherSecondary, message)
+
+	_, err := primary.Round5(otherRound4Output, message)
+	require.ErrorIs(t, err, proofs.ErrVerificationFailed)
+	requireAttributedToSecondary(t, err)
+
+	// The rejection is down to the swapped output: the primary still accepts
+	// the output of its own session.
+	_, err = primary.Round5(round4Output, message)
+	require.NoError(t, err)
+}
+
+// TestNewCosignerRejectsPaillierModulusBelowComponentBound checks that both
+// constructors size the Paillier modulus bound by the primary's component
+// count: a 1060-bit modulus clears the bound of a one-component share, about
+// 2^1058, but not the fourfold bound of a four-component share.
+func TestNewCosignerRejectsPaillierModulusBelowComponentBound(t *testing.T) {
+	t.Parallel()
+
+	const keyLen = 1060
+	newK256FischlinSession(t, newK256TwoOfTwoShards(t, keyLen))
+
+	prng := pcg.NewRandomised()
+	curve := k256.NewCurve()
+	suite, err := ecdsa.NewSuite(curve, crypto.SHA256.New)
+	require.NoError(t, err)
+	twoOfFive, err := threshold.NewThresholdAccessStructure(2, sharing.NewOrdinalShareholderSet(5))
+	require.NoError(t, err)
+	accessStructure, err := cnf.ConvertToCNF(twoOfFive)
+	require.NoError(t, err)
+	shards, _, err := trusted_dealer.DealRandom(curve, accessStructure, 1280, prng)
+	require.NoError(t, err)
+	primaryShard, ok := shards.Get(1)
+	require.True(t, ok)
+	require.Len(t, primaryShard.Share().Value(), 4)
+	secondaryShard, ok := shards.Get(2)
+	require.True(t, ok)
+
+	// Re-key the primary with a keyLen-bit modulus and re-encrypt its four
+	// components under it, in both parties' shards.
+	smallSecretKey, err := paillier.SampleSecretKey(keyLen, prng)
+	require.NoError(t, err)
+	smallCiphertexts := make([]*paillier.Ciphertext, len(primaryShard.Share().Value()))
+	for i, component := range primaryShard.Share().Value() {
+		smallCiphertexts[i] = encryptScalar(t, component, smallSecretKey.Public(), prng)
+	}
+	primaryAuxiliaryInfo, err := lindell17.NewAuxiliaryInfo(
+		smallSecretKey,
+		primaryShard.CommitmentKey(),
+		smallCiphertexts,
+		primaryShard.PaillierPublicKeys(),
+		primaryShard.CommitmentKeys(),
+		primaryShard.EncryptedShares(),
+	)
+	require.NoError(t, err)
+	rekeyedPrimaryShard, err := lindell17.NewShard(&primaryShard.BaseShard, primaryAuxiliaryInfo)
+	require.NoError(t, err)
+
+	publicKeys := hashmap.NewComparable[sharing.ID, *paillier.PublicKey]()
+	for id, publicKey := range secondaryShard.PaillierPublicKeys().Iter() {
+		publicKeys.Put(id, publicKey)
+	}
+	publicKeys.Put(1, smallSecretKey.Public())
+	encryptedShares := hashmap.NewComparable[sharing.ID, []*paillier.Ciphertext]()
+	for id, ciphertexts := range secondaryShard.EncryptedShares().Iter() {
+		encryptedShares.Put(id, ciphertexts)
+	}
+	encryptedShares.Put(1, smallCiphertexts)
+	secondaryAuxiliaryInfo, err := lindell17.NewAuxiliaryInfo(
+		secondaryShard.PaillierSecretKey(),
+		secondaryShard.CommitmentKey(),
+		secondaryShard.EncryptedShare(),
+		publicKeys.Freeze(),
+		secondaryShard.CommitmentKeys(),
+		encryptedShares.Freeze(),
+	)
+	require.NoError(t, err)
+	rekeyedSecondaryShard, err := lindell17.NewShard(&secondaryShard.BaseShard, secondaryAuxiliaryInfo)
+	require.NoError(t, err)
+
+	contexts := session_testutils.MakeRandomContexts(t, hashset.NewComparable[sharing.ID](1, 2).Freeze(), prng)
+	_, err = signing.NewPrimaryCosigner(contexts[1], suite, 2, rekeyedPrimaryShard, fischlin.Name, pcg.NewRandomised())
+	require.ErrorIs(t, err, proofs.ErrValidationFailed)
+	require.Contains(t, fmt.Sprintf("%+v", err), "primary Paillier modulus is too small")
+	_, err = signing.NewSecondaryCosigner(contexts[2], suite, 1, rekeyedSecondaryShard, fischlin.Name, pcg.NewRandomised())
+	require.ErrorIs(t, err, proofs.ErrValidationFailed)
+	require.Contains(t, fmt.Sprintf("%+v", err), "primary Paillier modulus is too small")
+}
+
+// requireAttributedToSecondary checks that err carries an identifiable-abort
+// tag naming shareholder 2, the secondary of the two-party fixtures.
+func requireAttributedToSecondary(tb testing.TB, err error) {
+	tb.Helper()
+	require.Error(tb, err)
+	culprit, ok := errs.HasTag(err, base.IdentifiableAbortPartyIDTag)
+	require.True(tb, ok)
+	require.Equal(tb, sharing.ID(2), culprit)
+}
+
+// runToRound4 drives an honest session up to the secondary's round-4 output
+// for message.
+func runToRound4(
+	tb testing.TB,
+	primary *signing.PrimaryCosigner[*k256.Point, *k256.BaseFieldElement, *k256.Scalar],
+	secondary *signing.SecondaryCosigner[*k256.Point, *k256.BaseFieldElement, *k256.Scalar],
+	message []byte,
+) *signing.Round4OutputP2P[*k256.Point, *k256.BaseFieldElement, *k256.Scalar] {
+	tb.Helper()
+	round1Output, err := primary.Round1()
+	require.NoError(tb, err)
+	round2Output, err := secondary.Round2(round1Output)
+	require.NoError(tb, err)
+	round3Output, err := primary.Round3(round2Output)
+	require.NoError(tb, err)
+	round4Output, err := secondary.Round4(round3Output, message)
+	require.NoError(tb, err)
+	return round4Output
+}
+
+// encryptScalar encrypts a share component under publicKey the way the
+// trusted dealer does.
+func encryptScalar(tb testing.TB, value *k256.Scalar, publicKey *paillier.PublicKey, prng io.Reader) *paillier.Ciphertext {
+	tb.Helper()
+	valueNat, err := num.N().FromBytes(value.Bytes())
+	require.NoError(tb, err)
+	plaintext, err := paillier.NewPlaintextFromNat(valueNat, publicKey.PlaintextGroup().Modulus())
+	require.NoError(tb, err)
+	nonce, err := publicKey.SampleNonce(prng)
+	require.NoError(tb, err)
+	ciphertext, err := publicKey.EncryptWithNonce(plaintext, nonce)
+	require.NoError(tb, err)
+	return ciphertext
+}
+
 func newK256FischlinCosigners(tb testing.TB) (
 	*signing.PrimaryCosigner[*k256.Point, *k256.BaseFieldElement, *k256.Scalar],
 	*signing.SecondaryCosigner[*k256.Point, *k256.BaseFieldElement, *k256.Scalar],
 ) {
 	tb.Helper()
 
-	prng := pcg.NewRandomised()
-	curve := k256.NewCurve()
-	suite, err := ecdsa.NewSuite(curve, crypto.SHA256.New)
+	return newK256FischlinSession(tb, newK256TwoOfTwoShards(tb, 1280))
+}
+
+// newK256TwoOfTwoShards deals a fresh 2-of-2 key over secp256k1 with
+// keyLen-bit Paillier moduli.
+func newK256TwoOfTwoShards(tb testing.TB, keyLen uint) ds.Map[sharing.ID, *lindell17.Shard[*k256.Point, *k256.BaseFieldElement, *k256.Scalar]] {
+	tb.Helper()
+
+	accessStructure, err := threshold.NewThresholdAccessStructure(2, sharing.NewOrdinalShareholderSet(2))
 	require.NoError(tb, err)
-	shareholders := sharing.NewOrdinalShareholderSet(2)
-	accessStructure, err := threshold.NewThresholdAccessStructure(2, shareholders)
+	shards, _, err := trusted_dealer.DealRandom(k256.NewCurve(), accessStructure, keyLen, pcg.NewRandomised())
 	require.NoError(tb, err)
-	shards, _, err := trusted_dealer.DealRandom(curve, accessStructure, 1024, prng)
+	return shards
+}
+
+// newK256FischlinSession starts a fresh signing session on shards, with
+// shareholder 1 as the primary and shareholder 2 as the secondary.
+func newK256FischlinSession(tb testing.TB, shards ds.Map[sharing.ID, *lindell17.Shard[*k256.Point, *k256.BaseFieldElement, *k256.Scalar]]) (
+	*signing.PrimaryCosigner[*k256.Point, *k256.BaseFieldElement, *k256.Scalar],
+	*signing.SecondaryCosigner[*k256.Point, *k256.BaseFieldElement, *k256.Scalar],
+) {
+	tb.Helper()
+
+	suite, err := ecdsa.NewSuite(k256.NewCurve(), crypto.SHA256.New)
 	require.NoError(tb, err)
 	primaryShard, ok := shards.Get(1)
 	require.True(tb, ok)
 	secondaryShard, ok := shards.Get(2)
 	require.True(tb, ok)
-	contexts := session_testutils.MakeRandomContexts(tb, shareholders, prng)
+	contexts := session_testutils.MakeRandomContexts(tb, sharing.NewOrdinalShareholderSet(2), pcg.NewRandomised())
 	primary, err := signing.NewPrimaryCosigner(contexts[1], suite, 2, primaryShard, fischlin.Name, pcg.NewRandomised())
 	require.NoError(tb, err)
 	secondary, err := signing.NewSecondaryCosigner(contexts[2], suite, 1, secondaryShard, fischlin.Name, pcg.NewRandomised())
