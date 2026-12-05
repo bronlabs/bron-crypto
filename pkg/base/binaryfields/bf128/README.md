@@ -31,6 +31,8 @@ A field element is stored as `[2]uint64` in little-endian limb order:
 
 Bit `i` within the limbs is the coefficient of X^i in the polynomial representation.
 
+The arithmetic lives in the `impl` subpackage: `impl.Element` holds the two limbs with the in-place, allocation-free API of `algebra/impl` (`Set`, `Add`, `Mul`, `Inv`, `Select`, `Equal`, …) and little-endian byte encodings, plus `DotProduct`, which sums products with a single reduction for the universal hashes of the OT extensions. `FieldElement` wraps it through the field traits of `curves/impl/traits`, as the curve fields wrap their low-level types, and overrides only what this package pins: the big-endian serialisation and component order described below, `String`, the nil-tolerant `Equal` and `ErrDivisionByZero`.
+
 ## Serialisation
 
 ### Bytes (16-byte encoding)
