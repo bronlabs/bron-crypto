@@ -7,6 +7,7 @@ import (
 
 	"github.com/bronlabs/bron-crypto/pkg/base"
 	"github.com/bronlabs/bron-crypto/pkg/base/ct"
+	"github.com/bronlabs/bron-crypto/pkg/mpc/rvole"
 )
 
 // Round1 executes protocol round 1.
@@ -48,11 +49,18 @@ func (bob *Bob[G, S]) Round2(r1Out *Round1P2P[G, S]) (r2Out *Round2P2P[G, S], b 
 	if receiverOutput.InferredXi() != bob.xi {
 		return nil, nilSE, ErrValidation.WithMessage("OT receiver output xi mismatch: got %d, expected %d", receiverOutput.InferredXi(), bob.xi)
 	}
-	if receiverOutput.InferredL() != bob.suite.l+bob.rho {
-		return nil, nilSE, ErrValidation.WithMessage("OT receiver output l mismatch: got %d, expected %d", receiverOutput.InferredL(), bob.suite.l+bob.rho)
+	if receiverOutput.InferredL() != 1 {
+		return nil, nilSE, ErrValidation.WithMessage("OT receiver output l mismatch: got %d, expected 1", receiverOutput.InferredL())
 	}
 	bob.beta = receiverOutput.Choices
-	bob.gamma = receiverOutput.Messages
+	bob.gamma = make([][]S, len(receiverOutput.Messages))
+	for j, messages := range receiverOutput.Messages {
+		// The whole row γ_j comes from the one key OT j delivered.
+		bob.gamma[j], err = rvole.ExpandRow(bob.suite.field, messages[0].Bytes(), bob.suite.l+bob.rho)
+		if err != nil {
+			return nil, nilSE, errs.Wrap(err).WithMessage("cannot expand row %d", j)
+		}
+	}
 
 	b = bob.suite.field.Zero()
 	for j := range bob.xi {
@@ -78,6 +86,9 @@ func (alice *Alice[G, S]) Round3(r2Out *Round2P2P[G, S], a []S) (r3Out *Round3P2
 	if err := r2Out.Validate(alice, alice.copartyID); err != nil {
 		return nil, nil, errs.Wrap(err).WithMessage("invalid message")
 	}
+	if err := alice.validateInput(a); err != nil {
+		return nil, nil, errs.Wrap(err).WithMessage("invalid input")
+	}
 
 	senderOutput, err := alice.sender.Round3(r2Out.OtR2)
 	if err != nil {
@@ -86,10 +97,19 @@ func (alice *Alice[G, S]) Round3(r2Out *Round2P2P[G, S], a []S) (r3Out *Round3P2
 	if senderOutput.InferredXi() != alice.xi {
 		return nil, nil, ErrValidation.WithMessage("OT sender output xi mismatch: got %d, expected %d", senderOutput.InferredXi(), alice.xi)
 	}
-	if senderOutput.InferredL() != alice.suite.l+alice.rho {
-		return nil, nil, ErrValidation.WithMessage("OT sender output l mismatch: got %d, expected %d", senderOutput.InferredL(), alice.suite.l+alice.rho)
+	if senderOutput.InferredL() != 1 {
+		return nil, nil, ErrValidation.WithMessage("OT sender output l mismatch: got %d, expected 1", senderOutput.InferredL())
 	}
-	alice.alpha = senderOutput.Messages
+	alice.alpha = make([][2][]S, len(senderOutput.Messages))
+	for j, messages := range senderOutput.Messages {
+		// Both rows α_j^0, α_j^1 come from the two keys of OT j.
+		for c := range 2 {
+			alice.alpha[j][c], err = rvole.ExpandRow(alice.suite.field, messages[c][0].Bytes(), alice.suite.l+alice.rho)
+			if err != nil {
+				return nil, nil, errs.Wrap(err).WithMessage("cannot expand row %d, branch %d", j, c)
+			}
+		}
+	}
 
 	c = make([]S, alice.suite.l)
 	for i := range alice.suite.l {

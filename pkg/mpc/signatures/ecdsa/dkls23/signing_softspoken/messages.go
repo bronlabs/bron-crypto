@@ -27,7 +27,7 @@ func (m *Round1P2P[P, B, S]) Validate(p *Cosigner[P, B, S], from sharing.ID) err
 		return dkls23.ErrNil.WithMessage("missing OT receiver")
 	}
 	if err := m.OtR1.Validate(recv, from); err != nil {
-		return errs.Wrap(err)
+		return errs.Wrap(err).WithMessage("invalid base OT round 1 message")
 	}
 
 	return nil
@@ -47,7 +47,7 @@ func (m *Round2P2P[P, B, S]) Validate(p *Cosigner[P, B, S], from sharing.ID) err
 		return dkls23.ErrNil.WithMessage("missing OT sender")
 	}
 	if err := m.OtR2.Validate(send, from); err != nil {
-		return errs.Wrap(err)
+		return errs.Wrap(err).WithMessage("invalid base OT round 2 message")
 	}
 
 	return nil
@@ -83,7 +83,7 @@ func (m *Round3P2P[P, B, S]) Validate(p *Cosigner[P, B, S], from sharing.ID) err
 		return dkls23.ErrNil.WithMessage("missing alice")
 	}
 	if err := m.MulR1.Validate(alice, from); err != nil {
-		return errs.Wrap(err)
+		return errs.Wrap(err).WithMessage("invalid rVOLE round 1 message")
 	}
 
 	return nil
@@ -131,7 +131,7 @@ func (m *Round4P2P[P, B, S]) Validate(p *Cosigner[P, B, S], from sharing.ID) err
 		return dkls23.ErrNil.WithMessage("missing bob")
 	}
 	if err := m.MulR2.Validate(bob, from); err != nil {
-		return errs.Wrap(err)
+		return errs.Wrap(err).WithMessage("invalid rVOLE round 2 message")
 	}
 	if m.GammaU.IsZero() || !m.GammaU.IsTorsionFree() ||
 		m.GammaV.IsZero() || !m.GammaV.IsTorsionFree() ||

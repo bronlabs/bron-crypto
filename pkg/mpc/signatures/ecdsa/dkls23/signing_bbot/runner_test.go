@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/k256"
+	"github.com/bronlabs/bron-crypto/pkg/base/datastructures/hashmap"
 	"github.com/bronlabs/bron-crypto/pkg/base/datastructures/hashset"
 	"github.com/bronlabs/bron-crypto/pkg/base/prng/pcg"
 	dealer "github.com/bronlabs/bron-crypto/pkg/mpc/dkg/trusteddealer"
@@ -62,9 +63,15 @@ func TestRunner_HappyPath(t *testing.T) {
 	ntu.RequireRoundCompletedNotifications(t, notifications, signingQuorum, signing_bbot.ProtocolName, 4)
 
 	publicKey := slices.Collect(maps.Values(shards))[0].PublicKey()
-	signature, err := dkls23.Aggregate(suite, publicKey, message, slices.Collect(maps.Values(partialSignatures))...)
+	aggregator, err := dkls23.NewAggregator(suite, publicKey)
+	require.NoError(t, err)
+	require.False(t, aggregator.IsCosigning())
+	signature, err := aggregator.Aggregate(hashmap.NewComparableFromNativeLike(partialSignatures).Freeze(), message)
 	require.NoError(t, err)
 	require.NotNil(t, signature)
+	stateless, err := dkls23.Aggregate(suite, publicKey, message, slices.Collect(maps.Values(partialSignatures))...)
+	require.NoError(t, err)
+	require.True(t, signature.Equal(stateless))
 	verifier, err := ecdsa.NewVerifier(suite)
 	require.NoError(t, err)
 	err = verifier.Verify(signature, publicKey, message)

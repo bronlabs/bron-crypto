@@ -239,6 +239,11 @@ func (c *Cosigner[P, B, S]) Round4(r3b network.RoundMessages[*Round3Broadcast[P,
 
 		uOut.MulR2, c.state.c[id], err = c.aliceMul[id].Round2(uIn.MulR1, []S{c.state.r, c.state.sk})
 		if err != nil {
+			// An abort here is the extension's consistency check failing on
+			// the counterparty's columns, which only the counterparty can cause.
+			if errs.Is(err, base.ErrAbort) {
+				return nil, nil, errs.Wrap(err).WithTag(base.IdentifiableAbortPartyIDTag, id).WithMessage("cannot run alice mul round2")
+			}
 			return nil, nil, errs.Wrap(err).WithMessage("cannot run alice mul round2")
 		}
 		uOut.GammaU = c.suite.Curve().ScalarBaseMul(c.state.c[id][0])
@@ -324,6 +329,7 @@ func (c *Cosigner[P, B, S]) Round5(r4b network.RoundMessages[*Round4Broadcast[P,
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("cannot create partial signature")
 	}
+	c.state.nonce = bigR
 
 	c.state.round++
 	return partialSignature, nil

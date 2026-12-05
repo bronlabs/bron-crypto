@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/bronlabs/bron-crypto/pkg/base"
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/k256"
 	"github.com/bronlabs/bron-crypto/pkg/base/datastructures/hashset"
 	"github.com/bronlabs/bron-crypto/pkg/base/prng/pcg"
@@ -120,4 +121,53 @@ func TestRound4RejectsNilEtaEntry(t *testing.T) {
 
 	_, err := bob.Round4(msg)
 	require.Error(t, err)
+}
+
+func TestRound4RejectsTamperedMu(t *testing.T) {
+	t.Parallel()
+
+	bob, msg := setupRound3Message(t)
+	msg.Mu[0] ^= 1
+
+	_, err := bob.Round4(msg)
+	require.ErrorIs(t, err, base.ErrAbort)
+}
+
+func TestRound4RejectsTamperedATilde(t *testing.T) {
+	t.Parallel()
+
+	bob, msg := setupRound3Message(t)
+	msg.ATilde[0][0] = msg.ATilde[0][0].Add(k256.NewScalarField().One())
+
+	_, err := bob.Round4(msg)
+	require.ErrorIs(t, err, base.ErrAbort)
+}
+
+func TestRound3RejectsBadInput(t *testing.T) {
+	t.Parallel()
+
+	const L = 2
+	prng := pcg.NewRandomised()
+	suite, err := rvole_bbot.NewSuite(L, k256.NewCurve())
+	require.NoError(t, err)
+	quorum := hashset.NewComparable[sharing.ID](1, 2).Freeze()
+	ctxs := session_testutils.MakeRandomContexts(t, quorum, prng)
+	alice, err := rvole_bbot.NewAlice(ctxs[1], suite, prng)
+	require.NoError(t, err)
+	bob, err := rvole_bbot.NewBob(ctxs[2], suite, prng)
+	require.NoError(t, err)
+	r1, err := alice.Round1()
+	require.NoError(t, err)
+	r2, _, err := bob.Round2(r1)
+	require.NoError(t, err)
+
+	one := k256.NewScalarField().One()
+	_, _, err = alice.Round3(r2, []*k256.Scalar{one})
+	require.ErrorIs(t, err, rvole_bbot.ErrValidation)
+	_, _, err = alice.Round3(r2, []*k256.Scalar{one, nil})
+	require.ErrorIs(t, err, rvole_bbot.ErrValidation)
+
+	// A rejected input must not have consumed the OT state.
+	_, _, err = alice.Round3(r2, []*k256.Scalar{one, one})
+	require.NoError(t, err)
 }

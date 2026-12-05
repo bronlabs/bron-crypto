@@ -31,6 +31,13 @@ type Suite struct {
 }
 
 // NewSuite configures SoftSpokenOT for batch size xi, block length l, and hash function.
+//
+// The l blocks of one OT are not bound to one choice bit: the receiver's
+// choice vector x' is meant to be l copies of x, but the consistency check
+// only verifies a linear collapse of x', so a malicious receiver can pick a
+// different bit per block without being detected. Callers that need one
+// choice bit per OT must use l = 1 and expand the output themselves, as
+// mpc/rvole does.
 func NewSuite(xi, l int, hashFunc func() hash.Hash) (*Suite, error) {
 	if hashFunc == nil {
 		return nil, ot.ErrInvalidArgument.WithMessage("hashFunc cannot be nil")
