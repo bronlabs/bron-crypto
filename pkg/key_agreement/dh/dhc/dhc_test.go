@@ -12,6 +12,7 @@ import (
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/edwards25519"
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/k256"
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/p256"
+	"github.com/bronlabs/bron-crypto/pkg/base/curves/p384"
 	"github.com/bronlabs/bron-crypto/pkg/base/prng/pcg"
 	"github.com/bronlabs/bron-crypto/pkg/key_agreement/dh/dhc"
 )
@@ -30,6 +31,10 @@ func TestDHC_BasicRoundtrip(t *testing.T) {
 		{"p256", func(t *testing.T) {
 			t.Helper()
 			testRoundtrip(t, p256.NewCurve())
+		}},
+		{"p384", func(t *testing.T) {
+			t.Helper()
+			testRoundtrip(t, p384.NewCurve())
 		}},
 		{"edwards25519", func(t *testing.T) {
 			t.Helper()
@@ -53,7 +58,7 @@ func testRoundtrip[P curves.Point[P, B, S], B algebra.FiniteFieldElement[B], S a
 	t.Helper()
 
 	// Alice generates a key pair from random seed
-	aliceSeed := make([]byte, 32)
+	aliceSeed := make([]byte, c.ScalarField().ElementSize())
 	_, err := pcg.NewRandomised().Read(aliceSeed)
 	require.NoError(t, err)
 	alicePrivateKeySeed, err := dhc.NewPrivateKey(aliceSeed)
@@ -65,7 +70,7 @@ func testRoundtrip[P curves.Point[P, B, S], B algebra.FiniteFieldElement[B], S a
 	require.NoError(t, err)
 
 	// Bob generates a key pair from random seed
-	bobSeed := make([]byte, 32)
+	bobSeed := make([]byte, c.ScalarField().ElementSize())
 	_, err = pcg.NewRandomised().Read(bobSeed)
 	require.NoError(t, err)
 	bobPrivateKeySeed, err := dhc.NewPrivateKey(bobSeed)
