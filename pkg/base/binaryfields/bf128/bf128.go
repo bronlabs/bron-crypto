@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"math/big"
-	"math/bits"
 
 	"golang.org/x/crypto/blake2b"
 
@@ -234,9 +233,13 @@ func (*FieldElement) Double() *FieldElement {
 	return NewField().Zero()
 }
 
-// Square returns el^2 in GF(2^128).
+// Square returns el^2 in GF(2^128). Squaring has no cross terms, so it
+// uses sqrN, which costs two carry-less multiplies instead of Mul's four
+// and is constant time on both paths.
 func (el *FieldElement) Square() *FieldElement {
-	return el.Mul(el)
+	out := &FieldElement{}
+	sqrN(out, el, 1)
+	return out
 }
 
 // IsOpIdentity reports whether el is the additive identity (zero).
@@ -256,38 +259,18 @@ func (el *FieldElement) IsOne() bool {
 	return (el[1] | (el[0] ^ 1)) == 0
 }
 
-// TryInv computes the multiplicative inverse of el in GF(2^128) using the
-// extended Euclidean algorithm for binary polynomials. Returns an error if
-// el is zero.
+// TryInv computes the multiplicative inverse of el in GF(2^128) as
+// el^(2^128 - 2) (Fermat) with the Itoh–Tsujii addition chain in inv: 127
+// squarings and 10 multiplications, all branch-free, so inversion runs in
+// constant time; only the zero check branches on the operand. Returns an
+// error if el is zero.
 func (el *FieldElement) TryInv() (*FieldElement, error) {
 	if el.IsZero() {
 		return nil, ErrDivisionByZero
 	}
-	if el.IsOne() {
-		return NewField().One(), nil
-	}
-
-	b := NewField().Zero()
-	c := NewField().One()
-	// u starts as the irreducible polynomial X^128 + X^7 + X^2 + X + 1 reduced
-	// to its low 128 bits (X^128 is implicit in the modular representation).
-	u := &FieldElement{(1 << 7) | (1 << 2) | (1 << 1) | (1 << 0), 0}
-	v := el.Clone()
-	j := 128 - v.degree()
-	u = u.Sub(v.shiftLeft(j))
-	b = b.Sub(c.shiftLeft(j))
-
-	for u.degree() > 0 {
-		if u.degree() < v.degree() {
-			u, v = v, u
-			b, c = c, b
-		}
-		j = u.degree() - v.degree()
-		u = u.Sub(v.shiftLeft(j))
-		b = b.Sub(c.shiftLeft(j))
-	}
-
-	return b, nil
+	out := &FieldElement{}
+	inv(out, el)
+	return out, nil
 }
 
 // TryDiv computes el / e in GF(2^128) by multiplying el by the inverse of e.
@@ -376,12 +359,27 @@ func (el *FieldElement) Add(y *FieldElement) *FieldElement {
 	return &FieldElement{el[0] ^ y[0], el[1] ^ y[1]}
 }
 
-// Mul returns el * e in GF(2^128) using carry-less (polynomial) multiplication
+// Mul returns el * rhs in GF(2^128): a carry-less (polynomial) multiplication
 // followed by reduction modulo f(X) = X^128 + X^7 + X^2 + X + 1.
-// The algorithm is the shift-and-XOR method from Section 2.3 of
-// "Guide to Elliptic Curve Cryptography" (Hankerson, Menezes, Vanstone),
-// with stacked modular reduction from Algorithm 2.40 / Figure 2.9.
+//
+// On amd64, arm64 and riscv64 the product uses the CPU's carry-less multiply
+// instructions (PCLMULQDQ, PMULL, Zbc CLMUL/CLMULH) when the CPU reports them;
+// otherwise, and under the purego build tag, the portable mulGeneric runs.
+// Both paths are constant time: the portable one is branch-free and the
+// instructions have data-independent latency on mainstream cores (on RISC-V
+// this is the Zkt guarantee). GODEBUG=cpu.pclmulqdq=off, cpu.pmull=off or
+// cpu.zbc=off forces the portable path on the respective architecture.
 func (el *FieldElement) Mul(rhs *FieldElement) *FieldElement {
+	out := &FieldElement{}
+	mul(out, el, rhs)
+	return out
+}
+
+// mulGeneric sets out to el * rhs with the shift-and-XOR method from Section
+// 2.3 of "Guide to Elliptic Curve Cryptography" (Hankerson, Menezes, Vanstone),
+// with stacked modular reduction from Algorithm 2.40 / Figure 2.9. It is
+// branch-free on the operand bits. out may alias el or rhs.
+func mulGeneric(out, el, rhs *FieldElement) {
 	var z [4]uint64
 	var b = [3]uint64{rhs[0], rhs[1], 0}
 	for k := range 64 {
@@ -397,7 +395,13 @@ func (el *FieldElement) Mul(rhs *FieldElement) *FieldElement {
 		}
 		b[0] <<= 1
 	}
-	// Modular reduction (stacked precomputation of Algorithm 2.40 in t, see Figure 2.9)
+	reduceGeneric(out, &z)
+}
+
+// reduceGeneric sets out to the 256-bit polynomial z reduced modulo
+// X^128 + X^7 + X^2 + X + 1 (stacked precomputation of Algorithm 2.40 in t,
+// see Figure 2.9). It is branch-free.
+func reduceGeneric(out *FieldElement, z *[2 * FieldElementLimbs]uint64) {
 	for i := 2*FieldElementLimbs - 1; i >= FieldElementLimbs; i-- {
 		z[i-2] ^= z[i] << 7
 		z[i-1] ^= z[i] >> 57
@@ -407,8 +411,61 @@ func (el *FieldElement) Mul(rhs *FieldElement) *FieldElement {
 		z[i-1] ^= z[i] >> 63
 		z[i-2] ^= z[i]
 	}
+	out[0], out[1] = z[0], z[1]
+}
 
-	return (*FieldElement)(&[FieldElementLimbs]uint64{z[0], z[1]})
+// spread maps bit j of the low 32 bits of x to bit 2j, which is the
+// squaring map on polynomials over GF(2): (Σ a_j X^j)^2 = Σ a_j X^(2j).
+func spread(x uint64) uint64 {
+	x &= 0xFFFFFFFF
+	x = (x | x<<16) & 0x0000FFFF0000FFFF
+	x = (x | x<<8) & 0x00FF00FF00FF00FF
+	x = (x | x<<4) & 0x0F0F0F0F0F0F0F0F
+	x = (x | x<<2) & 0x3333333333333333
+	x = (x | x<<1) & 0x5555555555555555
+	return x
+}
+
+// sqrNGeneric sets out to el^(2^n), that is el squared n times, by bit
+// spreading and reduction. It is branch-free on the operand bits. out may
+// alias el.
+func sqrNGeneric(out, el *FieldElement, n int) {
+	x := *el
+	for range n {
+		z := [2 * FieldElementLimbs]uint64{spread(x[0]), spread(x[0] >> 32), spread(x[1]), spread(x[1] >> 32)}
+		reduceGeneric(&x, &z)
+	}
+	*out = x
+}
+
+// inv sets out to el^(2^128 - 2) = (el^(2^127 - 1))^2, the inverse of a
+// non-zero el, with the Itoh–Tsujii addition chain 1, 2, 3, 6, 7, 14, 28,
+// 56, 63, 126, 127 for the exponent 2^k - 1: 127 squarings and 10
+// multiplications through sqrN and mul, hence constant time on both paths.
+// inv(0) = 0.
+func inv(out, el *FieldElement) {
+	var t, e3, e7, e14, e28, e63 FieldElement
+	sqrN(&t, el, 1)
+	mul(&t, &t, el) // el^(2^2 - 1)
+	sqrN(&t, &t, 1)
+	mul(&e3, &t, el) // el^(2^3 - 1)
+	sqrN(&t, &e3, 3)
+	mul(&t, &t, &e3) // el^(2^6 - 1)
+	sqrN(&t, &t, 1)
+	mul(&e7, &t, el) // el^(2^7 - 1)
+	sqrN(&t, &e7, 7)
+	mul(&e14, &t, &e7) // el^(2^14 - 1)
+	sqrN(&t, &e14, 14)
+	mul(&e28, &t, &e14) // el^(2^28 - 1)
+	sqrN(&t, &e28, 28)
+	mul(&t, &t, &e28) // el^(2^56 - 1)
+	sqrN(&t, &t, 7)
+	mul(&e63, &t, &e7) // el^(2^63 - 1)
+	sqrN(&t, &e63, 63)
+	mul(&t, &t, &e63) // el^(2^126 - 1)
+	sqrN(&t, &t, 1)
+	mul(&t, &t, el) // el^(2^127 - 1)
+	sqrN(out, &t, 1)
 }
 
 // Bytes serialises the field element as 16 big-endian bytes.
@@ -425,31 +482,6 @@ func (el *FieldElement) Equal(rhs *FieldElement) bool {
 		return el == rhs
 	}
 	return ((el[0] ^ rhs[0]) | (el[1] ^ rhs[1])) == 0
-}
-
-// shiftLeft returns el * X^k, i.e. a left shift of the polynomial by k positions.
-// Bits shifted beyond position 127 are discarded (no modular reduction).
-func (el *FieldElement) shiftLeft(k int) *FieldElement {
-	if k <= 0 {
-		return el.Clone()
-	}
-	if k >= 128 {
-		return &FieldElement{0, 0}
-	}
-	if k >= 64 {
-		return &FieldElement{0, el[0] << (k - 64)}
-	}
-	return &FieldElement{el[0] << k, (el[1] << k) | (el[0] >> (64 - k))}
-}
-
-// degree returns the degree of el when viewed as a polynomial over GF(2).
-// Returns -1 for the zero polynomial and 0..127 for non-zero elements.
-func (el *FieldElement) degree() int {
-	z := bits.LeadingZeros64(el[1])
-	if z == 64 {
-		z += bits.LeadingZeros64(el[0])
-	}
-	return 127 - z // -1 for the zero polynomial, 0..127 for nonzero
 }
 
 var (
