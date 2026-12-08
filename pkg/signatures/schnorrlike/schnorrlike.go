@@ -36,19 +36,20 @@ type (
 	// Private keys, nonces, challenges, and responses are scalars.
 	Scalar[S algebra.PrimeFieldElement[S]] algebra.PrimeFieldElement[S]
 
-	// KeyGenerator creates Schnorr key pairs.
-	KeyGenerator[GE GroupElement[GE, S], S Scalar[S]] = signatures.KeyGenerator[*PrivateKey[GE, S], *PublicKey[GE, S]]
+	// KeyGenerator creates Schnorr key pairs of the key type SK.
+	KeyGenerator[SK signatures.ECPrivateKey[SK, *PublicKey[GE, S], GE, S], GE GroupElement[GE, S], S Scalar[S]] = signatures.KeyGenerator[SK, *PublicKey[GE, S]]
 
 	// Signer creates Schnorr signatures using a private key.
 	// It embeds the base Signer interface and provides access to the variant.
-	Signer[VR Variant[GE, S, M], GE GroupElement[GE, S], S Scalar[S], M Message] interface {
+	Signer[VR Variant[SK, GE, S, M], SK signatures.ECPrivateKey[SK, *PublicKey[GE, S], GE, S], GE GroupElement[GE, S], S Scalar[S], M Message] interface {
 		signatures.Signer[M, *Signature[GE, S]]
 		Variant() VR
 	}
 
 	// Verifier validates Schnorr signatures against public keys.
 	// It embeds the base Verifier interface and provides access to the variant.
-	Verifier[VR Variant[GE, S, M], GE GroupElement[GE, S], S Scalar[S], M Message] interface {
+	// Verification never sees a private key, so it only needs the PublicVariant.
+	Verifier[VR PublicVariant[GE, S, M], GE GroupElement[GE, S], S Scalar[S], M Message] interface {
 		signatures.Verifier[*PublicKey[GE, S], M, *Signature[GE, S]]
 		Variant() VR
 	}
@@ -56,11 +57,14 @@ type (
 	// Scheme is the complete Schnorr signature scheme combining key generation,
 	// signing, and verification. Different variants implement this interface
 	// to provide variant-specific behaviour while maintaining a consistent API.
+	// SK is the variant's private key type; it must at least expose the scalar
+	// and the public key (signatures.ECPrivateKey) and may carry more, such as
+	// the EdDSA seed and nonce key.
 	Scheme[
-		VR Variant[GE, S, M], GE GroupElement[GE, S], S Scalar[S], M Message,
-		KG KeyGenerator[GE, S], SG Signer[VR, GE, S, M], VF Verifier[VR, GE, S, M],
+		VR Variant[SK, GE, S, M], SK signatures.ECPrivateKey[SK, *PublicKey[GE, S], GE, S], GE GroupElement[GE, S], S Scalar[S], M Message,
+		KG KeyGenerator[SK, GE, S], SG Signer[VR, SK, GE, S, M], VF Verifier[VR, GE, S, M],
 	] interface {
-		signatures.Scheme[*PrivateKey[GE, S], *PublicKey[GE, S], M, *Signature[GE, S], KG, SG, VF]
+		signatures.Scheme[SK, *PublicKey[GE, S], M, *Signature[GE, S], KG, SG, VF]
 		Variant() VR
 	}
 )
@@ -75,19 +79,27 @@ type (
 // Variants must not retain keys, messages, nonces, or randomness sources between
 // calls. Only fixed algorithm configuration belongs on a variant.
 // Variants are runtime configuration, not part of serialised keys, shards, or signatures.
-type Variant[GE GroupElement[GE, S], S Scalar[S], M Message] interface {
+type Variant[SK signatures.ECPrivateKey[SK, *PublicKey[GE, S], GE, S], GE GroupElement[GE, S], S Scalar[S], M Message] interface {
+	PublicVariant[GE, S, M]
+
+	// ComputeNonceCommitment generates the nonce k and commitment R = k·G.
+	// The implementation may use deterministic derivation (BIP-340, Mina, EdDSA)
+	// or random sampling, and may enforce parity constraints on R. The key and
+	// message are explicit so nonce derivation cannot depend on another Sign call.
+	// This is the only variant method that sees the private key.
+	// The variant documents whether prng is required or may be nil.
+	ComputeNonceCommitment(privateKey SK, message M, prng io.Reader) (GE, S, error)
+}
+
+// PublicVariant is the key-independent part of a Variant: everything that
+// verification, signature encoding and threshold signing need. It never
+// touches a private key, so it carries no key type parameter.
+type PublicVariant[GE GroupElement[GE, S], S Scalar[S], M Message] interface {
 	// Type returns the variant identifier (e.g., "bip340", "mina").
 	Type() VariantType
 
 	// HashFunc returns the hash function constructor used for challenge computation.
 	HashFunc() func() hash.Hash
-
-	// ComputeNonceCommitment generates the nonce k and commitment R = k·G.
-	// The implementation may use deterministic derivation (BIP-340, Mina)
-	// or random sampling, and may enforce parity constraints on R. The key and
-	// message are explicit so nonce derivation cannot depend on another Sign call.
-	// The variant documents whether prng is required or may be nil.
-	ComputeNonceCommitment(privateKey *PrivateKey[GE, S], message M, prng io.Reader) (GE, S, error)
 
 	// ComputeChallenge computes the Fiat-Shamir challenge e = H(R || P || m).
 	// The exact hash function, input ordering, and domain separation vary by variant.
@@ -181,8 +193,8 @@ func (pk *PublicKey[PKV, S]) UnmarshalCBOR(data []byte) error {
 }
 
 // NewPrivateKey creates a Schnorr private key from a scalar value.
-// The scalar must be non-zero and the corresponding public key must be provided.
-// The public key should satisfy P = x·G where x is the private key scalar.
+// The scalar must be non-zero and the corresponding public key must be provided
+// and satisfy P = x·G where x is the private key scalar; a mismatch is rejected.
 func NewPrivateKey[PKV GroupElement[PKV, SKV], SKV Scalar[SKV]](value SKV, publicKey *PublicKey[PKV, SKV]) (*PrivateKey[PKV, SKV], error) {
 	if utils.IsNil(value) {
 		return nil, signatures.ErrInvalidArgument.WithMessage("value is nil")
@@ -190,8 +202,11 @@ func NewPrivateKey[PKV GroupElement[PKV, SKV], SKV Scalar[SKV]](value SKV, publi
 	if value.IsOpIdentity() {
 		return nil, signatures.ErrFailed.WithMessage("value is identity")
 	}
-	if publicKey == nil {
+	if publicKey == nil || utils.IsNil(publicKey.Value()) {
 		return nil, signatures.ErrInvalidArgument.WithMessage("publicKey is nil")
+	}
+	if !publicKey.Group().ScalarBaseOp(value).Equal(publicKey.Value()) {
+		return nil, signatures.ErrInvalidArgument.WithMessage("public key does not match the private scalar")
 	}
 	return &PrivateKey[PKV, SKV]{
 		PrivateKeyTrait: signatures.PrivateKeyTrait[PKV, SKV]{
@@ -331,8 +346,8 @@ func (kg *KeyGeneratorTrait[GE, S]) Generate(prng io.Reader) (*PrivateKey[GE, S]
 // It implements the standard Schnorr signing algorithm using variant-specific
 // nonce generation, challenge computation, and response calculation.
 // It is a runtime object, not a persistence format.
-type SignerTrait[VR Variant[GE, S, M], GE GroupElement[GE, S], S Scalar[S], M Message] struct {
-	Sk       *PrivateKey[GE, S]                                           // The signing private key
+type SignerTrait[VR Variant[SK, GE, S, M], SK signatures.ECPrivateKey[SK, *PublicKey[GE, S], GE, S], GE GroupElement[GE, S], S Scalar[S], M Message] struct {
+	Sk       SK                                                           // The signing private key
 	V        VR                                                           // The Schnorr variant for algorithm customization
 	Verifier signatures.Verifier[*PublicKey[GE, S], M, *Signature[GE, S]] // Verifier for signature self-check
 }
@@ -346,7 +361,7 @@ type SignerTrait[VR Variant[GE, S, M], GE GroupElement[GE, S], S Scalar[S], M Me
 //
 // The signature verification step protects against fault attacks that might
 // produce invalid signatures leaking information about the private key.
-func (sg *SignerTrait[VR, GE, S, M]) Sign(message M, prng io.Reader) (*Signature[GE, S], error) {
+func (sg *SignerTrait[VR, SK, GE, S, M]) Sign(message M, prng io.Reader) (*Signature[GE, S], error) {
 	R, k, err := sg.V.ComputeNonceCommitment(sg.Sk, message, prng)
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("R")
@@ -372,7 +387,7 @@ func (sg *SignerTrait[VR, GE, S, M]) Sign(message M, prng io.Reader) (*Signature
 }
 
 // Variant returns the Schnorr variant used by this signer.
-func (sg *SignerTrait[VR, GE, S, M]) Variant() VR {
+func (sg *SignerTrait[VR, SK, GE, S, M]) Variant() VR {
 	return sg.V
 }
 
@@ -380,7 +395,7 @@ func (sg *SignerTrait[VR, GE, S, M]) Variant() VR {
 // It implements signature verification using the standard Schnorr equation:
 // s·G = R + e·P (or s·G = R - e·P when ResponseOperatorIsNegative is true).
 // It is a runtime object, not a persistence format.
-type VerifierTrait[VR Variant[GE, S, M], GE GroupElement[GE, S], S Scalar[S], M Message] struct {
+type VerifierTrait[VR PublicVariant[GE, S, M], GE GroupElement[GE, S], S Scalar[S], M Message] struct {
 	V                          VR                // The Schnorr variant for challenge computation
 	ChallengePublicKey         *PublicKey[GE, S] // Optional override for partial signature verification
 	ResponseOperatorIsNegative bool              // If true, uses s·G = R - e·P instead of s·G = R + e·P
@@ -459,8 +474,10 @@ func (v *VerifierTrait[VR, GE, S, M]) BatchVerify(sigs []*Signature[GE, S], publ
 
 func _[GE GroupElement[GE, S], S Scalar[S]]() {
 	var (
-		_ signatures.PublicKey[*PublicKey[GE, S]]   = (*PublicKey[GE, S])(nil)
-		_ signatures.PrivateKey[*PrivateKey[GE, S]] = (*PrivateKey[GE, S])(nil)
-		_ signatures.Signature[*Signature[GE, S]]   = (*Signature[GE, S])(nil)
+		_ signatures.PublicKey[*PublicKey[GE, S]]                               = (*PublicKey[GE, S])(nil)
+		_ signatures.ECPublicKey[*PublicKey[GE, S], GE, S]                      = (*PublicKey[GE, S])(nil)
+		_ signatures.PrivateKey[*PrivateKey[GE, S]]                             = (*PrivateKey[GE, S])(nil)
+		_ signatures.ECPrivateKey[*PrivateKey[GE, S], *PublicKey[GE, S], GE, S] = (*PrivateKey[GE, S])(nil)
+		_ signatures.Signature[*Signature[GE, S]]                               = (*Signature[GE, S])(nil)
 	)
 }

@@ -1,6 +1,7 @@
 package edwards25519_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/fxamacker/cbor/v2"
@@ -19,6 +20,32 @@ func Test_FromCompressedRejectsNonCanonicalY(t *testing.T) {
 		encoded := y
 		encoded[edwards25519Impl.FpBytes-1] |= sign
 		_, err := edwards25519.NewCurve().FromCompressed(encoded[:])
+		require.Error(t, err)
+	}
+}
+
+// RFC 8032, Section 5.1.3, step 4: x = 0 with the sign bit set is not a valid encoding.
+func Test_FromCompressedRejectsSignBitWithZeroX(t *testing.T) {
+	t.Parallel()
+
+	curve := edwards25519.NewCurve()
+	identity := make([]byte, edwards25519Impl.FpBytes)
+	identity[0] = 1
+	decoded, err := curve.FromCompressed(identity)
+	require.NoError(t, err)
+	require.True(t, decoded.IsOpIdentity())
+
+	order2 := make([]byte, edwards25519Impl.FpBytes)
+	copy(order2, edwards25519Impl.FpModulus[:])
+	order2[0]--
+	decoded, err = curve.FromCompressed(order2)
+	require.NoError(t, err)
+	require.True(t, decoded.Double().IsOpIdentity())
+
+	for _, encoded := range [][]byte{identity, order2} {
+		nonCanonical := slices.Clone(encoded)
+		nonCanonical[edwards25519Impl.FpBytes-1] |= 0x80
+		_, err := curve.FromCompressed(nonCanonical)
 		require.Error(t, err)
 	}
 }

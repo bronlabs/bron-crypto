@@ -85,7 +85,9 @@ func (*Curve) Order() cardinal.Cardinal {
 	return NewScalarField().Order()
 }
 
-// FromCompressed decodes a compressed point.
+// FromCompressed decodes a point from its 32-byte encoding as in RFC 8032, Section 5.1.3.
+// The y-coordinate must be canonical and a set sign bit with x = 0 is rejected, so
+// every point has exactly one encoding.
 func (*Curve) FromCompressed(inBytes []byte) (*Point, error) {
 	if len(inBytes) != int(compressedPointBytes) {
 		return nil, curves.ErrInvalidLength.WithMessage("input must be 32 bytes long")
@@ -109,6 +111,9 @@ func (*Curve) FromCompressed(inBytes []byte) (*Point, error) {
 	}
 
 	isOdd := ct.Bool(inBytes[31] >> 7)
+	if x.V.IsZero() == ct.True && isOdd == ct.True {
+		return nil, curves.ErrFailed.WithMessage("invalid point")
+	}
 	if fieldsImpl.IsOdd(&x.V) != isOdd {
 		result = result.Neg()
 	}

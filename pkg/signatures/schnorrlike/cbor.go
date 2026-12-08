@@ -25,7 +25,8 @@ func (sk PrivateKey[PKV, S]) MarshalCBOR() ([]byte, error) {
 }
 
 // UnmarshalCBOR deserialises and validates a Schnorr private key.
-// It rejects missing or invalid components and mismatched private and public keys.
+// It rejects missing or invalid components and, through NewPrivateKey,
+// mismatched private and public keys.
 func (sk *PrivateKey[PKV, S]) UnmarshalCBOR(data []byte) error {
 	dto, err := serde.UnmarshalCBOR[*privateKeyDTO[PKV, S]](data)
 	if err != nil {
@@ -40,10 +41,7 @@ func (sk *PrivateKey[PKV, S]) UnmarshalCBOR(data []byte) error {
 	}
 	decoded, err := NewPrivateKey(dto.SK, publicKey)
 	if err != nil {
-		return errs.Wrap(err).WithMessage("failed to validate private scalar")
-	}
-	if !publicKey.Group().ScalarBaseOp(decoded.Value()).Equal(publicKey.Value()) {
-		return signatures.ErrInvalidArgument.WithMessage("private key does not match public key")
+		return errs.Wrap(err).WithMessage("failed to validate private key")
 	}
 	*sk = *decoded
 	return nil

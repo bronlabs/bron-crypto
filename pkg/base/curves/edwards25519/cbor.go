@@ -26,7 +26,11 @@ type baseFieldDTO struct {
 // MarshalCBOR implements cbor.Marshaler.
 func (fe *BaseFieldElement) MarshalCBOR() ([]byte, error) {
 	dto := &baseFieldDTO{BaseFieldBytes: fe.Bytes()}
-	return serde.MarshalCBOR(dto)
+	data, err := serde.MarshalCBOR(dto)
+	if err != nil {
+		return nil, errs.Wrap(err).WithMessage("failed to marshal base field element")
+	}
+	return data, nil
 }
 
 // UnmarshalCBOR implements cbor.Unmarshaler.
@@ -51,7 +55,11 @@ type scalarDTO struct {
 // MarshalCBOR implements cbor.Marshaler.
 func (fe *Scalar) MarshalCBOR() ([]byte, error) {
 	dto := &scalarDTO{ScalarBytes: fe.Bytes()}
-	return serde.MarshalCBOR(dto)
+	data, err := serde.MarshalCBOR(dto)
+	if err != nil {
+		return nil, errs.Wrap(err).WithMessage("failed to marshal scalar")
+	}
+	return data, nil
 }
 
 // UnmarshalCBOR implements cbor.Unmarshaler.
@@ -76,7 +84,11 @@ type pointDTO struct {
 // MarshalCBOR implements cbor.Marshaler.
 func (p *Point) MarshalCBOR() ([]byte, error) {
 	dto := &pointDTO{AffineCompressedBytes: p.ToCompressed()}
-	return serde.MarshalCBOR(dto)
+	data, err := serde.MarshalCBOR(dto)
+	if err != nil {
+		return nil, errs.Wrap(err).WithMessage("failed to marshal point")
+	}
+	return data, nil
 }
 
 // UnmarshalCBOR implements cbor.Unmarshaler.
@@ -97,7 +109,11 @@ func (p *Point) UnmarshalCBOR(data []byte) error {
 // MarshalCBOR implements cbor.Marshaler.
 func (p *PrimeSubGroupPoint) MarshalCBOR() ([]byte, error) {
 	dto := &pointDTO{AffineCompressedBytes: p.ToCompressed()}
-	return serde.MarshalCBOR(dto)
+	data, err := serde.MarshalCBOR(dto)
+	if err != nil {
+		return nil, errs.Wrap(err).WithMessage("failed to marshal point")
+	}
+	return data, nil
 }
 
 // UnmarshalCBOR implements cbor.Unmarshaler.

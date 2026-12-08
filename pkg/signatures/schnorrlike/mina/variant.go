@@ -36,8 +36,8 @@ type packedInput struct {
 }
 
 var (
-	_ schnorrlike.Variant[*GroupElement, *Scalar, *Message]           = (*Variant)(nil)
-	_ mpcschnorr.MPCFriendlyVariant[*GroupElement, *Scalar, *Message] = (*Variant)(nil)
+	_ schnorrlike.Variant[*PrivateKey, *GroupElement, *Scalar, *Message] = (*Variant)(nil)
+	_ mpcschnorr.MPCFriendlyVariant[*GroupElement, *Scalar, *Message]    = (*Variant)(nil)
 )
 
 // NewVariant creates a Mina variant with o1js-compatible chunked input packing
