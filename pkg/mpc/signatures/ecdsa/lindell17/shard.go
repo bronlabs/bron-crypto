@@ -10,24 +10,39 @@ import (
 	ds "github.com/bronlabs/bron-crypto/pkg/base/datastructures"
 	"github.com/bronlabs/bron-crypto/pkg/base/datastructures/hashmap"
 	"github.com/bronlabs/bron-crypto/pkg/base/serde"
+	"github.com/bronlabs/bron-crypto/pkg/commitments/intcom"
 	"github.com/bronlabs/bron-crypto/pkg/encryption/paillier"
 	"github.com/bronlabs/bron-crypto/pkg/mpc"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing"
 	sigecdsa "github.com/bronlabs/bron-crypto/pkg/signatures/ecdsa"
 )
 
-// AuxiliaryInfo holds the local Paillier secret key and, for each qualified
-// two-party peer, the peer's public key and encrypted MSP share components. The
-// secret key is trapdoor material and must be kept secret.
+// AuxiliaryInfo holds the local Paillier secret key, the local
+// integer-commitment parameters and the local encrypted MSP share components,
+// and, for each qualified two-party peer, the peer's Paillier public key,
+// integer-commitment parameters and encrypted MSP share components. The
+// Paillier secret key is trapdoor material and must be kept secret.
+//
+// The integer-commitment parameters are those of the partial-signature proof
+// of signing: a party verifies proofs under its own parameters when it is the
+// primary and proves under the primary's parameters when it is the secondary.
+// The local encrypted components let the primary recompute the scaled key
+// ciphertext the proof refers to.
 type AuxiliaryInfo struct {
 	paillierSecretKey  *paillier.SecretKey
+	commitmentKey      *intcom.CommitmentKey
+	encryptedShare     []*paillier.Ciphertext
 	paillierPublicKeys ds.Map[sharing.ID, *paillier.PublicKey]
+	commitmentKeys     ds.Map[sharing.ID, *intcom.CommitmentKey]
 	encryptedShares    ds.Map[sharing.ID, []*paillier.Ciphertext]
 }
 
 type auxiliaryInfoDTO struct {
 	PaillierSecretKey  *paillier.SecretKey                   `cbor:"paillierSecretKey"`
+	CommitmentKey      *intcom.CommitmentKey                 `cbor:"commitmentKey"`
+	EncryptedShare     []*paillier.Ciphertext                `cbor:"encryptedShare"`
 	PaillierPublicKeys map[sharing.ID]*paillier.PublicKey    `cbor:"paillierPublicKeys"`
+	CommitmentKeys     map[sharing.ID]*intcom.CommitmentKey  `cbor:"commitmentKeys"`
 	EncryptedShares    map[sharing.ID][]*paillier.Ciphertext `cbor:"encryptedShares"`
 }
 
@@ -40,12 +55,39 @@ func (a *AuxiliaryInfo) PaillierSecretKey() *paillier.SecretKey {
 	return a.paillierSecretKey
 }
 
+// CommitmentKey returns the local integer-commitment parameters, under which
+// this party verifies partial-signature proofs as the primary.
+func (a *AuxiliaryInfo) CommitmentKey() *intcom.CommitmentKey {
+	if a == nil {
+		return nil
+	}
+	return a.commitmentKey
+}
+
+// EncryptedShare returns a copy of the local encrypted MSP share-component
+// vector under the local Paillier key.
+func (a *AuxiliaryInfo) EncryptedShare() []*paillier.Ciphertext {
+	if a == nil {
+		return nil
+	}
+	return slices.Clone(a.encryptedShare)
+}
+
 // PaillierPublicKeys returns the qualified peers' Paillier public keys.
 func (a *AuxiliaryInfo) PaillierPublicKeys() ds.Map[sharing.ID, *paillier.PublicKey] {
 	if a == nil {
 		return nil
 	}
 	return a.paillierPublicKeys
+}
+
+// CommitmentKeys returns the qualified peers' integer-commitment parameters,
+// under which this party proves partial signatures as the secondary.
+func (a *AuxiliaryInfo) CommitmentKeys() ds.Map[sharing.ID, *intcom.CommitmentKey] {
+	if a == nil {
+		return nil
+	}
+	return a.commitmentKeys
 }
 
 // EncryptedShares returns copies of the qualified peers' encrypted MSP
@@ -66,10 +108,19 @@ func (a *AuxiliaryInfo) Equal(other *AuxiliaryInfo) bool {
 	if a == nil || other == nil {
 		return a == other
 	}
-	if !a.paillierSecretKey.Equal(other.paillierSecretKey) {
+	if !a.paillierSecretKey.Equal(other.paillierSecretKey) || !a.commitmentKey.Equal(other.commitmentKey) {
 		return false
 	}
+	if len(a.encryptedShare) != len(other.encryptedShare) {
+		return false
+	}
+	for i, ciphertext := range a.encryptedShare {
+		if !ciphertext.Equal(other.encryptedShare[i]) {
+			return false
+		}
+	}
 	if a.paillierPublicKeys.Size() != other.paillierPublicKeys.Size() ||
+		a.commitmentKeys.Size() != other.commitmentKeys.Size() ||
 		a.encryptedShares.Size() != other.encryptedShares.Size() {
 
 		return false
@@ -78,6 +129,12 @@ func (a *AuxiliaryInfo) Equal(other *AuxiliaryInfo) bool {
 	for id, publicKey := range a.paillierPublicKeys.Iter() {
 		otherPublicKey, ok := other.paillierPublicKeys.Get(id)
 		if !ok || !publicKey.Equal(otherPublicKey) {
+			return false
+		}
+	}
+	for id, commitmentKey := range a.commitmentKeys.Iter() {
+		otherCommitmentKey, ok := other.commitmentKeys.Get(id)
+		if !ok || !commitmentKey.Equal(otherCommitmentKey) {
 			return false
 		}
 	}
@@ -106,13 +163,20 @@ func (a *AuxiliaryInfo) MarshalCBOR() ([]byte, error) {
 	for id, publicKey := range a.paillierPublicKeys.Iter() {
 		paillierPublicKeys[id] = publicKey
 	}
+	commitmentKeys := make(map[sharing.ID]*intcom.CommitmentKey, a.commitmentKeys.Size())
+	for id, commitmentKey := range a.commitmentKeys.Iter() {
+		commitmentKeys[id] = commitmentKey
+	}
 	encryptedShares := make(map[sharing.ID][]*paillier.Ciphertext, a.encryptedShares.Size())
 	for id, ciphertexts := range a.encryptedShares.Iter() {
 		encryptedShares[id] = slices.Clone(ciphertexts)
 	}
 	dto := &auxiliaryInfoDTO{
 		PaillierSecretKey:  a.paillierSecretKey,
+		CommitmentKey:      a.commitmentKey,
+		EncryptedShare:     slices.Clone(a.encryptedShare),
 		PaillierPublicKeys: paillierPublicKeys,
+		CommitmentKeys:     commitmentKeys,
 		EncryptedShares:    encryptedShares,
 	}
 	data, err := serde.MarshalCBOR(dto)
@@ -135,12 +199,15 @@ func (a *AuxiliaryInfo) UnmarshalCBOR(data []byte) error {
 	if dto == nil {
 		return ErrInvalidArgument.WithMessage("auxiliary information DTO is nil")
 	}
-	if dto.PaillierPublicKeys == nil || dto.EncryptedShares == nil {
+	if dto.PaillierPublicKeys == nil || dto.CommitmentKeys == nil || dto.EncryptedShares == nil {
 		return ErrInvalidArgument.WithMessage("auxiliary information maps are nil")
 	}
 	auxInfo, err := NewAuxiliaryInfo(
 		dto.PaillierSecretKey,
+		dto.CommitmentKey,
+		dto.EncryptedShare,
 		hashmap.NewImmutableComparableFromNativeLike(dto.PaillierPublicKeys),
+		hashmap.NewImmutableComparableFromNativeLike(dto.CommitmentKeys),
 		hashmap.NewImmutableComparableFromNativeLike(dto.EncryptedShares),
 	)
 	if err != nil {
@@ -153,7 +220,10 @@ func (a *AuxiliaryInfo) UnmarshalCBOR(data []byte) error {
 // NewAuxiliaryInfo constructs and validates Lindell17 auxiliary information.
 func NewAuxiliaryInfo(
 	paillierSecretKey *paillier.SecretKey,
+	commitmentKey *intcom.CommitmentKey,
+	encryptedShare []*paillier.Ciphertext,
 	paillierPublicKeys ds.Map[sharing.ID, *paillier.PublicKey],
+	commitmentKeys ds.Map[sharing.ID, *intcom.CommitmentKey],
 	encryptedShares ds.Map[sharing.ID, []*paillier.Ciphertext],
 ) (*AuxiliaryInfo, error) {
 	if paillierSecretKey == nil {
@@ -162,25 +232,46 @@ func NewAuxiliaryInfo(
 	if paillierSecretKey.Group() == nil {
 		return nil, ErrInvalidArgument.WithMessage("paillier secret key is invalid")
 	}
+	if commitmentKey == nil || commitmentKey.S() == nil || commitmentKey.T() == nil {
+		return nil, ErrInvalidArgument.WithMessage("commitment key is nil or invalid")
+	}
+	if len(encryptedShare) == 0 {
+		return nil, ErrInvalidArgument.WithMessage("encrypted share is empty")
+	}
+	for i, ciphertext := range encryptedShare {
+		if ciphertext == nil || ciphertext.Value() == nil || !paillierSecretKey.CiphertextGroup().Contains(ciphertext.Value()) {
+			return nil, ErrInvalidArgument.WithMessage("local encrypted share component %d is nil or uses the wrong paillier key", i)
+		}
+	}
 	if paillierPublicKeys == nil {
 		return nil, ErrInvalidArgument.WithMessage("paillier public keys map is nil")
+	}
+	if commitmentKeys == nil {
+		return nil, ErrInvalidArgument.WithMessage("commitment keys map is nil")
 	}
 	if encryptedShares == nil {
 		return nil, ErrInvalidArgument.WithMessage("encrypted shares map is nil")
 	}
 	publicKeyIDs := paillierPublicKeys.Keys()
+	commitmentKeyIDs := commitmentKeys.Keys()
 	encryptedShareIDs := encryptedShares.Keys()
 	slices.Sort(publicKeyIDs)
+	slices.Sort(commitmentKeyIDs)
 	slices.Sort(encryptedShareIDs)
-	if !slices.Equal(publicKeyIDs, encryptedShareIDs) {
-		return nil, ErrInvalidArgument.WithMessage("paillier public keys and encrypted shares maps must have the same keys")
+	if !slices.Equal(publicKeyIDs, encryptedShareIDs) || !slices.Equal(publicKeyIDs, commitmentKeyIDs) {
+		return nil, ErrInvalidArgument.WithMessage("paillier public keys, commitment keys and encrypted shares maps must have the same keys")
 	}
 
 	publicKeys := hashmap.NewComparable[sharing.ID, *paillier.PublicKey]()
+	peerCommitmentKeys := hashmap.NewComparable[sharing.ID, *intcom.CommitmentKey]()
 	ciphertextMap := hashmap.NewComparable[sharing.ID, []*paillier.Ciphertext]()
 	for id, publicKey := range paillierPublicKeys.Iter() {
 		if publicKey == nil || publicKey.Group() == nil {
 			return nil, ErrInvalidArgument.WithMessage("paillier public key for shareholder %d is nil or invalid", id)
+		}
+		peerCommitmentKey, _ := commitmentKeys.Get(id)
+		if peerCommitmentKey == nil || peerCommitmentKey.S() == nil || peerCommitmentKey.T() == nil {
+			return nil, ErrInvalidArgument.WithMessage("commitment key for shareholder %d is nil or invalid", id)
 		}
 		ciphertexts, _ := encryptedShares.Get(id)
 		if len(ciphertexts) == 0 {
@@ -195,12 +286,16 @@ func NewAuxiliaryInfo(
 			}
 		}
 		publicKeys.Put(id, publicKey)
+		peerCommitmentKeys.Put(id, peerCommitmentKey)
 		ciphertextMap.Put(id, slices.Clone(ciphertexts))
 	}
 
 	return &AuxiliaryInfo{
 		paillierSecretKey:  paillierSecretKey,
+		commitmentKey:      commitmentKey,
+		encryptedShare:     slices.Clone(encryptedShare),
 		paillierPublicKeys: publicKeys.Freeze(),
+		commitmentKeys:     peerCommitmentKeys.Freeze(),
 		encryptedShares:    ciphertextMap.Freeze(),
 	}, nil
 }
@@ -212,9 +307,9 @@ type Shard[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.Pr
 	AuxiliaryInfo
 }
 
-// NewShard constructs a Lindell17 shard and validates that every peer in a
-// qualified two-party quorum has one encrypted ciphertext per raw share
-// component.
+// NewShard constructs a Lindell17 shard and validates that the local
+// encrypted share and that of every peer in a qualified two-party quorum
+// have one ciphertext per raw share component.
 func NewShard[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]](
 	baseShard *mpc.BaseShard[P, S],
 	auxInfo *AuxiliaryInfo,
@@ -238,7 +333,10 @@ func NewShard[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra
 	}
 	validatedAuxInfo, err := NewAuxiliaryInfo(
 		auxInfo.paillierSecretKey,
+		auxInfo.commitmentKey,
+		auxInfo.encryptedShare,
 		auxInfo.paillierPublicKeys,
+		auxInfo.commitmentKeys,
 		auxInfo.encryptedShares,
 	)
 	if err != nil {
@@ -249,6 +347,10 @@ func NewShard[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra
 
 	shareholders := baseShard.MSP().Shareholders()
 	selfID := baseShard.Share().ID()
+	ownPublicShare, ok := baseShard.PublicKeyShares().Get(selfID)
+	if !ok || ownPublicShare == nil || len(ownPublicShare.Value()) != len(auxInfo.encryptedShare) {
+		return nil, ErrInvalidArgument.WithMessage("local encrypted share component count does not match MSP share")
+	}
 	expectedPeers := make([]sharing.ID, 0, shareholders.Size()-1)
 	for id := range shareholders.Iter() {
 		if id == selfID || !baseShard.MSP().Accepts(selfID, id) {
@@ -266,6 +368,11 @@ func NewShard[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra
 	}
 	if !slices.Equal(encryptedShareIDs, expectedPeers) {
 		return nil, ErrInvalidArgument.WithMessage("encrypted share keys do not match qualified peers")
+	}
+	commitmentKeyIDs := auxInfo.commitmentKeys.Keys()
+	slices.Sort(commitmentKeyIDs)
+	if !slices.Equal(commitmentKeyIDs, expectedPeers) {
+		return nil, ErrInvalidArgument.WithMessage("commitment key keys do not match qualified peers")
 	}
 
 	for _, id := range expectedPeers {

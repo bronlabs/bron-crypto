@@ -11,15 +11,17 @@ import (
 	"github.com/bronlabs/bron-crypto/pkg/base/algebra"
 	"github.com/bronlabs/bron-crypto/pkg/base/curves"
 	"github.com/bronlabs/bron-crypto/pkg/commitments/hashcom"
+	"github.com/bronlabs/bron-crypto/pkg/commitments/intcom"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/session"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing/accessstructures/unanimity"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing/scheme/kw"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing/vss/feldman"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/signatures/ecdsa/lindell17"
-	"github.com/bronlabs/bron-crypto/pkg/mpc/zero/przs"
 	schnorrpok "github.com/bronlabs/bron-crypto/pkg/proofs/dlog/schnorr"
+	"github.com/bronlabs/bron-crypto/pkg/proofs/lindellsegev26/paillierecdsa"
 	"github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compiler"
+	"github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compiler/fiatshamir"
 	"github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compiler/fischlin"
 	"github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compiler/randfischlin"
 	"github.com/bronlabs/bron-crypto/pkg/signatures/ecdsa"
@@ -40,16 +42,25 @@ type Cosigner[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra
 	suite *ecdsa.Suite[P, B, S]
 
 	// Threshold participant
-	shard                  *lindell17.Shard[P, B, S]
-	signingQuorum          *unanimity.Unanimity
-	refreshedAdditiveShare S
-	zeroShare              S
+	shard         *lindell17.Shard[P, B, S]
+	signingQuorum *unanimity.Unanimity
+	// additiveShare is the local MSP share converted to the additive share of
+	// this two-party quorum. It is secret material.
+	additiveShare S
 
 	commitmentKey *hashcom.CommitmentKey
 	niDlogScheme  compiler.NonInteractiveProtocol[*schnorrpok.Statement[P, S], *schnorrpok.Witness[S]]
+
+	// partialSignatureProtocol is the Lindell–Segev proof of the encrypted
+	// partial signature under the primary's integer-commitment parameters,
+	// and partialSignatureScheme its Fiat–Shamir compilation.
+	partialSignatureProtocol *paillierecdsa.Protocol[P, S]
+	partialSignatureScheme   compiler.NonInteractiveProtocol[*paillierecdsa.Statement[P, S], *paillierecdsa.Witness[S]]
 }
 
-// PrimaryCosignerState tracks the primary cosigner's internal state.
+// PrimaryCosignerState tracks the primary cosigner's internal state. It holds
+// the nonce share k1 and the opening of the R1 commitment and is secret
+// material.
 type PrimaryCosignerState[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]] struct {
 	k1           S
 	bigR1Opening hashcom.Witness
@@ -57,6 +68,7 @@ type PrimaryCosignerState[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B
 	bigR         P
 	r            S
 	bigR1        P
+	bigR2        P
 }
 
 // PrimaryCosigner runs the primary role in Lindell17 signing.
@@ -67,7 +79,8 @@ type PrimaryCosigner[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S 
 	state              *PrimaryCosignerState[P, B, S]
 }
 
-// SecondaryCosignerState tracks the secondary cosigner's internal state.
+// SecondaryCosignerState tracks the secondary cosigner's internal state. It
+// holds the nonce share k2 and is secret material.
 type SecondaryCosignerState[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]] struct {
 	bigR1Commitment hashcom.Commitment
 	k2              S
@@ -87,7 +100,7 @@ func (cosigner *Cosigner[P, B, S]) SharingID() sharing.ID {
 	return cosigner.ctx.HolderID()
 }
 
-func newCosigner[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]](ctx *session.Context, suite *ecdsa.Suite[P, B, S], hisSharingID sharing.ID, myShard *lindell17.Shard[P, B, S], niCompiler compiler.Name, prng io.Reader, roundNo uint) (cosigner *Cosigner[P, B, S], err error) {
+func newCosigner[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]](ctx *session.Context, suite *ecdsa.Suite[P, B, S], hisSharingID sharing.ID, myShard *lindell17.Shard[P, B, S], niCompiler compiler.Name, prng io.Reader, roundNo uint, primaryCommitmentKey *intcom.CommitmentKey, primaryComponentCount int) (cosigner *Cosigner[P, B, S], err error) {
 	err = validateInputs(suite, hisSharingID, myShard, niCompiler, ctx, prng)
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("invalid input arguments")
@@ -119,10 +132,6 @@ func newCosigner[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S alge
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("cannot create signing Feldman scheme")
 	}
-	zeroShare, err := przs.SampleZeroShare(ctx, suite.ScalarField())
-	if err != nil {
-		return nil, errs.Wrap(err).WithMessage("cannot sample signing zero share")
-	}
 	signingQuorum, err := unanimity.NewUnanimityAccessStructure(ctx.Quorum())
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("cannot create signing quorum")
@@ -131,30 +140,65 @@ func newCosigner[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S alge
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("cannot convert local MSP share to additive")
 	}
+	partialSignatureProtocol, err := newPartialSignatureProtocol(suite, primaryCommitmentKey, primaryComponentCount, prng)
+	if err != nil {
+		return nil, errs.Wrap(err).WithMessage("cannot create the partial-signature proof")
+	}
+	partialSignatureScheme, err := compiler.Compile(fiatshamir.Name, partialSignatureProtocol, prng)
+	if err != nil {
+		return nil, errs.Wrap(err).WithMessage("cannot compile the partial-signature proof")
+	}
 	return &Cosigner[P, B, S]{
-		ctx:                    ctx,
-		round:                  roundNo,
-		prng:                   prng,
-		suite:                  suite,
-		shard:                  myShard,
-		signingQuorum:          signingQuorum,
-		refreshedAdditiveShare: additiveShare.Add(zeroShare).Value(),
-		zeroShare:              zeroShare.Value(),
-		commitmentKey:          commitmentKey,
-		niDlogScheme:           niDlogScheme,
+		ctx:                      ctx,
+		round:                    roundNo,
+		prng:                     prng,
+		suite:                    suite,
+		shard:                    myShard,
+		signingQuorum:            signingQuorum,
+		additiveShare:            additiveShare.Value(),
+		commitmentKey:            commitmentKey,
+		niDlogScheme:             niDlogScheme,
+		partialSignatureProtocol: partialSignatureProtocol,
+		partialSignatureScheme:   partialSignatureScheme,
 	}, nil
+}
+
+// newPartialSignatureProtocol instantiates the Lindell–Segev proof under the
+// primary's integer-commitment parameters, with the key bound of a primary
+// holding primaryComponentCount encrypted share components. The proof is
+// always compiled with Fiat–Shamir, as the paper prescribes: the UC
+// simulator never extracts its witness.
+func newPartialSignatureProtocol[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]](suite *ecdsa.Suite[P, B, S], primaryCommitmentKey *intcom.CommitmentKey, primaryComponentCount int, prng io.Reader) (*paillierecdsa.Protocol[P, S], error) {
+	if primaryCommitmentKey == nil {
+		return nil, ErrInvalidArgument.WithMessage("missing the primary's integer-commitment parameters")
+	}
+	if primaryComponentCount < 1 {
+		return nil, ErrInvalidArgument.WithMessage("the primary must hold at least one encrypted share component")
+	}
+	keyBound, err := lindell17.KeyBound(suite.Curve().ScalarField(), primaryComponentCount)
+	if err != nil {
+		return nil, errs.Wrap(err).WithMessage("cannot compute the key bound")
+	}
+	protocol, err := paillierecdsa.NewProtocol[P, S](suite.Curve(), suite.Curve().ScalarField(), primaryCommitmentKey, keyBound, prng)
+	if err != nil {
+		return nil, errs.Wrap(err).WithMessage("cannot instantiate the partial-signature proof")
+	}
+	return protocol, nil
 }
 
 // NewPrimaryCosigner constructs a primary cosigner for an authorized two-party
 // session. niCompiler must select Fischlin or Randomised Fischlin, and prng
 // must be cryptographically secure. Both parties must use the same niCompiler.
 func NewPrimaryCosigner[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]](ctx *session.Context, suite *ecdsa.Suite[P, B, S], secondarySharingID sharing.ID, myShard *lindell17.Shard[P, B, S], niCompiler compiler.Name, prng io.Reader) (primaryCosigner *PrimaryCosigner[P, B, S], err error) {
-	cosigner, err := newCosigner(ctx, suite, secondarySharingID, myShard, niCompiler, prng, 1)
+	if myShard == nil || myShard.PaillierSecretKey() == nil {
+		return nil, ErrInvalidArgument.WithMessage("primary shard has no Paillier secret key")
+	}
+	cosigner, err := newCosigner(ctx, suite, secondarySharingID, myShard, niCompiler, prng, 1, myShard.CommitmentKey(), len(myShard.EncryptedShare()))
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("could not construct primary cosigner")
 	}
-	if myShard.PaillierSecretKey() == nil {
-		return nil, ErrInvalidArgument.WithMessage("primary shard has no Paillier secret key")
+	if err := cosigner.partialSignatureProtocol.ValidatePublicKey(myShard.PaillierSecretKey().Public()); err != nil {
+		return nil, errs.Wrap(err).WithMessage("primary Paillier modulus is too small for the partial-signature proof")
 	}
 	primaryCosigner = &PrimaryCosigner[P, B, S]{
 		Cosigner:           *cosigner,
@@ -170,25 +214,27 @@ func NewPrimaryCosigner[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B],
 // and prng must be cryptographically secure. Both parties must use the same
 // niCompiler.
 func NewSecondaryCosigner[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]](ctx *session.Context, suite *ecdsa.Suite[P, B, S], primarySharingID sharing.ID, myShard *lindell17.Shard[P, B, S], niCompiler compiler.Name, prng io.Reader) (secondaryCosigner *SecondaryCosigner[P, B, S], err error) {
-	cosigner, err := newCosigner(ctx, suite, primarySharingID, myShard, niCompiler, prng, 2)
-	if err != nil {
-		return nil, errs.Wrap(err).WithMessage("could not construct secondary cosigner")
+	if myShard == nil || myShard.PaillierPublicKeys() == nil || myShard.CommitmentKeys() == nil || myShard.EncryptedShares() == nil {
+		return nil, ErrInvalidArgument.WithMessage("secondary shard has no pair material")
 	}
-	paillierPublicKeys := myShard.PaillierPublicKeys()
-	if paillierPublicKeys == nil {
-		return nil, ErrInvalidArgument.WithMessage("secondary shard has no Paillier public keys")
-	}
-	primaryPaillierPublicKey, exists := paillierPublicKeys.Get(primarySharingID)
+	primaryPaillierPublicKey, exists := myShard.PaillierPublicKeys().Get(primarySharingID)
 	if !exists || primaryPaillierPublicKey == nil {
 		return nil, ErrInvalidArgument.WithMessage("secondary shard has no Paillier public key for primary %d", primarySharingID)
 	}
-	encryptedShares := myShard.EncryptedShares()
-	if encryptedShares == nil {
-		return nil, ErrInvalidArgument.WithMessage("secondary shard has no encrypted shares")
+	primaryCommitmentKey, exists := myShard.CommitmentKeys().Get(primarySharingID)
+	if !exists || primaryCommitmentKey == nil {
+		return nil, ErrInvalidArgument.WithMessage("secondary shard has no integer-commitment parameters for primary %d", primarySharingID)
 	}
-	primaryEncryptedShares, exists := encryptedShares.Get(primarySharingID)
+	primaryEncryptedShares, exists := myShard.EncryptedShares().Get(primarySharingID)
 	if !exists || len(primaryEncryptedShares) == 0 {
 		return nil, ErrInvalidArgument.WithMessage("secondary shard has no encrypted share for primary %d", primarySharingID)
+	}
+	cosigner, err := newCosigner(ctx, suite, primarySharingID, myShard, niCompiler, prng, 2, primaryCommitmentKey, len(primaryEncryptedShares))
+	if err != nil {
+		return nil, errs.Wrap(err).WithMessage("could not construct secondary cosigner")
+	}
+	if err := cosigner.partialSignatureProtocol.ValidatePublicKey(primaryPaillierPublicKey); err != nil {
+		return nil, errs.Wrap(err).WithMessage("primary Paillier modulus is too small for the partial-signature proof")
 	}
 	primaryPublicShare, exists := myShard.PublicKeyShares().Get(primarySharingID)
 	if !exists || primaryPublicShare == nil {

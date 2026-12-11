@@ -13,11 +13,13 @@ import (
 	ds "github.com/bronlabs/bron-crypto/pkg/base/datastructures"
 	"github.com/bronlabs/bron-crypto/pkg/base/datastructures/hashmap"
 	"github.com/bronlabs/bron-crypto/pkg/base/nt/num"
+	"github.com/bronlabs/bron-crypto/pkg/commitments/intcom"
 	"github.com/bronlabs/bron-crypto/pkg/encryption/paillier"
 	baseDealer "github.com/bronlabs/bron-crypto/pkg/mpc/dkg/trusteddealer"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing/accessstructures"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/signatures/ecdsa/lindell17"
+	"github.com/bronlabs/bron-crypto/pkg/proofs/lindellsegev26/paillierecdsa"
 	"github.com/bronlabs/bron-crypto/pkg/signatures/ecdsa"
 )
 
@@ -25,7 +27,7 @@ import (
 // structure. It encrypts every raw MSP share component once under its owner's
 // Paillier public key and stores the vector with each qualified two-party peer
 // so signing can convert it for the selected quorum. The dealer is trusted;
-// this path does not produce the DKG package's LP or LPDL proofs. In production,
+// this path produces none of the DKG package's proofs. In production,
 // keyLen must be at least base.IFCKeyLength and prng must be cryptographically
 // secure; it is read sequentially.
 func DealRandom[
@@ -67,6 +69,7 @@ func DealRandom[
 
 	paillierSecretKeys := make(map[sharing.ID]*paillier.SecretKey, len(shareholderIDs))
 	paillierPublicKeys := make(map[sharing.ID]*paillier.PublicKey, len(shareholderIDs))
+	commitmentKeys := make(map[sharing.ID]*intcom.CommitmentKey, len(shareholderIDs))
 	encryptedShares := make(map[sharing.ID][]*paillier.Ciphertext, len(shareholderIDs))
 	for _, id := range shareholderIDs {
 		secretKey, err := paillier.SampleSecretKey(keyLen, prng)
@@ -75,9 +78,27 @@ func DealRandom[
 		}
 		paillierSecretKeys[id] = secretKey
 		paillierPublicKeys[id] = secretKey.Public()
+		// The dealer is trusted, so the integer-commitment parameters need no
+		// proof that g ∈ ⟨h⟩; their trapdoor is dropped here.
+		commitmentKey, err := intcom.SampleCommitmentKey(keyLen, prng)
+		if err != nil {
+			return nil, nil, errs.Wrap(err).WithMessage("cannot generate integer-commitment parameters for shareholder %d", id)
+		}
+		commitmentKeys[id] = commitmentKey
 
 		baseShard, _ := baseShards.Get(id)
 		shareValues := baseShard.Share().Value()
+		keyBound, err := lindell17.KeyBound(curve.ScalarField(), len(shareValues))
+		if err != nil {
+			return nil, nil, errs.Wrap(err).WithMessage("cannot compute the key bound for shareholder %d", id)
+		}
+		signingProtocol, err := paillierecdsa.NewProtocol[P, S](curve, curve.ScalarField(), commitmentKey, keyBound, prng)
+		if err != nil {
+			return nil, nil, errs.Wrap(err).WithMessage("cannot instantiate the partial-signature proof for shareholder %d", id)
+		}
+		if err := signingProtocol.ValidatePublicKey(secretKey.Public()); err != nil {
+			return nil, nil, errs.Wrap(err).WithMessage("Paillier modulus of shareholder %d is too small to sign with %d share components", id, len(shareValues))
+		}
 		encryptedShares[id] = make([]*paillier.Ciphertext, len(shareValues))
 		for i, shareValue := range shareValues {
 			ciphertext, err := encryptScalar(shareValue, paillierPublicKeys[id], prng)
@@ -93,18 +114,23 @@ func DealRandom[
 	for _, id := range shareholderIDs {
 		baseShard, _ := baseShards.Get(id)
 		otherPublicKeys := hashmap.NewComparable[sharing.ID, *paillier.PublicKey]()
+		otherCommitmentKeys := hashmap.NewComparable[sharing.ID, *intcom.CommitmentKey]()
 		otherEncryptedShares := hashmap.NewComparable[sharing.ID, []*paillier.Ciphertext]()
 		for _, otherID := range shareholderIDs {
 			if otherID == id || !baseShard.MSP().Accepts(id, otherID) {
 				continue
 			}
 			otherPublicKeys.Put(otherID, paillierPublicKeys[otherID])
+			otherCommitmentKeys.Put(otherID, commitmentKeys[otherID])
 			otherEncryptedShares.Put(otherID, slices.Clone(encryptedShares[otherID]))
 		}
 
 		auxInfo, err := lindell17.NewAuxiliaryInfo(
 			paillierSecretKeys[id],
+			commitmentKeys[id],
+			encryptedShares[id],
 			otherPublicKeys.Freeze(),
+			otherCommitmentKeys.Freeze(),
 			otherEncryptedShares.Freeze(),
 		)
 		if err != nil {
