@@ -25,6 +25,7 @@
 // share to the honest ones; the shared rid is folded into the proof contexts as
 // a fresh, jointly random domain separator; and every verification failure
 // aborts identifiably, tagging the offending party. The proofs achieve at least
-// base.ComputationalSecurityBits of soundness over IFC-length (base.IFCKeyLength)
-// moduli; range parameters follow CGGMP21 §C.1.
+// base.ComputationalSecurityBits of soundness over moduli of
+// cggmp21.PaillierKeyLength bits (base.IFCKeyLength, or more for curves whose
+// order exceeds 256 bits); range parameters follow CGGMP21 §C.1.
 package dkg
