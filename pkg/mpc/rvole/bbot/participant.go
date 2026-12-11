@@ -15,7 +15,7 @@ import (
 	"github.com/bronlabs/bron-crypto/pkg/mpc/rvole"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/session"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing"
-	"github.com/bronlabs/bron-crypto/pkg/ot/base/ecbbot"
+	"github.com/bronlabs/bron-crypto/pkg/ot/base/mrr21"
 )
 
 const (
@@ -39,7 +39,7 @@ type participant[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[
 type Alice[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]] struct {
 	participant[G, S] // Base Participant
 
-	sender *ecbbot.Sender[G, S]
+	sender *mrr21.Sender[G, S]
 	g      []S
 	alpha  [][2][]S
 }
@@ -48,7 +48,7 @@ type Alice[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]] st
 type Bob[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]] struct {
 	participant[G, S] // Base Participant
 
-	receiver *ecbbot.Receiver[G, S]
+	receiver *mrr21.Receiver[G, S]
 	g        []S
 	beta     []byte
 	gamma    [][]S
@@ -65,9 +65,22 @@ func newParticipant[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldEleme
 	copartyID := slices.Collect(ctx.OtherPartiesOrdered())[0]
 	sessionID := ctx.SessionID()
 	ctx.Transcript().AppendDomainSeparator(fmt.Sprintf("%s-%s", transcriptLabel, hex.EncodeToString(sessionID[:])))
+	// κ = |q| of DKLs23 Protocol 5.2, taken as the encoded size of a field
+	// element, which is at least the bit length of q and so only ever
+	// over-provisions ξ and ρ (528 rather than 521 for P-521).
 	kappa := suite.group.ScalarStructure().ElementSize() * 8
 	xi := rvole.OTCount(kappa)
+	// ρ = ⌈|q|/λ_c⌉ (DKLs23 Protocol 5.2) is the number of masking columns â
+	// appended to Alice's input: the check compresses the ℓ input columns into
+	// ρ random combinations θ, each masked by one â_k, so the ρ check
+	// equations bind every row to the same input without revealing it.
 	rho := mathutils.CeilDiv(kappa, base.ComputationalSecurityBits)
+	// ρ = 1, which the formula gives for fields of at most λ_c bits, is only
+	// proven sound when log q ≥ λ_c + 2·log ξ (Asharov26, Claim B.8), which
+	// such fields violate; they are outside the proven regime and rejected.
+	if rho < 2 {
+		return nil, ErrValidation.WithMessage("field of %d bits is too small for the rVOLE check, need more than %d", kappa, base.ComputationalSecurityBits)
+	}
 
 	return &participant[G, S]{
 		ctx:       ctx,
@@ -88,11 +101,7 @@ func NewAlice[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]]
 	}
 	// One OT per row: the ℓ + ρ elements of a row are expanded from the single
 	// output of that OT, so Bob cannot pick a different choice bit per column.
-	otSuite, err := ecbbot.NewSuite(p.xi, 1, p.suite.Group())
-	if err != nil {
-		return nil, errs.Wrap(err).WithMessage("could not create ecbbot suite")
-	}
-	sender, err := ecbbot.NewSender(ctx, otSuite, prng)
+	sender, err := mrr21.NewSender(ctx, p.suite.Group(), p.xi, prng)
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("could not create sender")
 	}
@@ -117,11 +126,7 @@ func NewBob[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]](c
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("could not create participant / gadget vector")
 	}
-	otSuite, err := ecbbot.NewSuite(p.xi, 1, p.suite.group)
-	if err != nil {
-		return nil, errs.Wrap(err).WithMessage("could not create ecbbot suite")
-	}
-	receiver, err := ecbbot.NewReceiver(ctx, otSuite, prng)
+	receiver, err := mrr21.NewReceiver(ctx, p.suite.group, p.xi, prng)
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("could not create receiver")
 	}

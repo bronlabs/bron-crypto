@@ -10,12 +10,13 @@ import (
 	rvole_softspoken "github.com/bronlabs/bron-crypto/pkg/mpc/rvole/softspoken"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/signatures/ecdsa/dkls23"
-	"github.com/bronlabs/bron-crypto/pkg/ot/base/ecbbot"
+	"github.com/bronlabs/bron-crypto/pkg/ot/base/mrr21"
 )
 
-// Round1P2P carries round 1 peer-to-peer messages.
+// Round1P2P carries round 1 peer-to-peer messages: the base-OT sender message
+// of the pair in which this party is Bob.
 type Round1P2P[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]] struct {
-	OtR1 *ecbbot.Round1P2P[P, S] `cbor:"otR1"`
+	OtR1 *mrr21.SenderRound1P2P[P, S] `cbor:"otR1"`
 }
 
 func (m *Round1P2P[P, B, S]) Validate(p *Cosigner[P, B, S], from sharing.ID) error {
@@ -33,9 +34,10 @@ func (m *Round1P2P[P, B, S]) Validate(p *Cosigner[P, B, S], from sharing.ID) err
 	return nil
 }
 
-// Round2P2P carries round 2 peer-to-peer messages.
+// Round2P2P carries round 2 peer-to-peer messages: the base-OT receiver
+// message, the κ programmed POPFs, of the pair in which this party is Alice.
 type Round2P2P[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]] struct {
-	OtR2 *ecbbot.Round2P2P[P, S] `cbor:"otR2"`
+	OtR2 *mrr21.ReceiverRound1P2P[P, S] `cbor:"otR2"`
 }
 
 func (m *Round2P2P[P, B, S]) Validate(p *Cosigner[P, B, S], from sharing.ID) error {

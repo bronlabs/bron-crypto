@@ -131,6 +131,7 @@ func TestRound4RejectsTamperedMu(t *testing.T) {
 
 	_, err := bob.Round4(msg)
 	require.ErrorIs(t, err, base.ErrAbort)
+	require.Equal(t, []sharing.ID{1}, base.GetMaliciousIdentities[sharing.ID](err), "attributed to Alice")
 }
 
 func TestRound4RejectsTamperedATilde(t *testing.T) {
