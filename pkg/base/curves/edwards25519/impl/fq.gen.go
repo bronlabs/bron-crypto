@@ -12,23 +12,28 @@ import (
 )
 
 const (
-	FqLimbs     = 4
-	FqSatLimbs  = FqLimbs + 1
-	FqBits      = 253
-	FqBytes     = 8 * (((FqBits - 1) / 64) + 1)
-	FqWideBytes = 2 * FqBytes
-	FqDivSteps  = ((49 * FqBits) + 57) / 17
-	FqE         = 2
+	FqLimbs          = 4
+	FqSatLimbs       = FqLimbs + 1
+	FqBits           = 253
+	FqBytes          = (FqBits + 7) / 8
+	FqWideBytes      = 2 * FqBytes
+	FqWideChunkBytes = FqBytes - 1
+	FqWideChunks     = (FqWideBytes + FqWideChunkBytes - 1) / FqWideChunkBytes
+	FqDivSteps       = ((49 * FqBits) + 57) / 17
+	FqE              = 2
 )
 
 var (
 	FqProgenitorExp = [...]byte{0x7d, 0xba, 0x9e, 0x4b, 0x63, 0x4c, 0x02, 0xcb, 0x9a, 0xf3, 0x5e, 0xd4, 0x3b, 0xdf, 0x9b, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02}
 	FqModulus       = [...]byte{0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10}
 	FqRootOfUnity   Fq
+	// FqWideChunkWeight is 2^(8*FqWideChunkBytes) mod p, the weight of one chunk in SetBytesWide.
+	FqWideChunkWeight Fq
 )
 
 func init() {
 	FqRootOfUnity.MustSetHex("094a7310e07981e77d3d6d60abc1c27a0ef0565342ce83febe8775dfebbe07d4")
+	FqWideChunkWeight.MustSetHex("0100000000000000000000000000000000000000000000000000000000000000")
 }
 
 type Fq struct {
@@ -80,23 +85,33 @@ func (f *Fq) SetBytes(data []byte) (ok ct.Bool) {
 	return lt
 }
 
+// SetBytesWide reduces a little-endian integer of at most FqWideBytes bytes.
+//
+// The input is split into chunks of FqWideChunkBytes bytes and evaluated by
+// Horner's rule. Every chunk is below 2^(FqBits-1) < p, so it stays within
+// the input bounds the fiat functions are proven for.
 func (f *Fq) SetBytesWide(data []byte) (ok ct.Bool) {
 	if len(data) > FqWideBytes {
 		return 0
 	}
 
-	var wideData [FqWideBytes]uint8
+	var wideData [FqWideChunks * FqWideChunkBytes]uint8
 	copy(wideData[:], data)
 
-	var d1, d0 [FqLimbs]uint64
-	fiatFqFromBytes(&d0, (*[FqBytes]uint8)(wideData[:FqBytes]))
-	fiatFqFromBytes(&d1, (*[FqBytes]uint8)(wideData[FqBytes:]))
+	var acc Fq
+	for i := FqWideChunks - 1; i >= 0; i-- {
+		var chunkBytes [FqBytes]uint8
+		copy(chunkBytes[:], wideData[i*FqWideChunkBytes:(i+1)*FqWideChunkBytes])
 
-	// d0*r2 + d1*r3
-	fiatFqToMontgomery((*fiatFqMontgomeryDomainFieldElement)(&d0), (*fiatFqNonMontgomeryDomainFieldElement)(&d0))
-	fiatFqToMontgomery((*fiatFqMontgomeryDomainFieldElement)(&d1), (*fiatFqNonMontgomeryDomainFieldElement)(&d1))
-	fiatFqToMontgomery((*fiatFqMontgomeryDomainFieldElement)(&d1), (*fiatFqNonMontgomeryDomainFieldElement)(&d1))
-	fiatFqAdd(&f.fiatFqMontgomeryDomainFieldElement, (*fiatFqMontgomeryDomainFieldElement)(&d0), (*fiatFqMontgomeryDomainFieldElement)(&d1))
+		var nonMonty fiatFqNonMontgomeryDomainFieldElement
+		var chunk Fq
+		fiatFqFromBytes((*[FqLimbs]uint64)(&nonMonty), &chunkBytes)
+		fiatFqToMontgomery(&chunk.fiatFqMontgomeryDomainFieldElement, &nonMonty)
+
+		acc.Mul(&acc, &FqWideChunkWeight)
+		acc.Add(&acc, &chunk)
+	}
+	f.Set(&acc)
 	return 1
 }
 
@@ -260,7 +275,5 @@ func (f *Fq) String() string {
 }
 
 func (f *Fq) GoString() string {
-	fBytes := f.Bytes()
-	slices.Reverse(fBytes)
-	return "0x" + hex.EncodeToString(f.Bytes())
+	return "0x" + f.Hex()
 }

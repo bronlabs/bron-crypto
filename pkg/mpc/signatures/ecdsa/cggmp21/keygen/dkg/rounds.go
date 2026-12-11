@@ -36,7 +36,7 @@ func (p *Participant[P, B, S]) Round1() (*Round1Broadcast[P, B, S], error) {
 	// step 1(a)
 	eg.Go(func() error {
 		var err error
-		p.state.paillierSecretKey, err = paillier.SampleBlumSecretKey(base.IFCKeyLength, p.prng)
+		p.state.paillierSecretKey, err = paillier.SampleBlumSecretKey(uint(p.params.LogN()), p.prng)
 		if err != nil {
 			return errs.Wrap(err).WithMessage("cannot sample Paillier secret key")
 		}
@@ -45,7 +45,7 @@ func (p *Participant[P, B, S]) Round1() (*Round1Broadcast[P, B, S], error) {
 	// step 1(b)
 	eg.Go(func() error {
 		var err error
-		p.state.ringPedersenSecretKey, err = intcom.SampleTrapdoorKey(base.IFCKeyLength, p.prng)
+		p.state.ringPedersenSecretKey, err = intcom.SampleTrapdoorKey(uint(p.params.LogN()), p.prng)
 		if err != nil {
 			return errs.Wrap(err).WithMessage("cannot sample ring-Pedersen trapdoor key")
 		}
@@ -148,10 +148,10 @@ func (p *Participant[P, B, S]) Round3(r2b network.RoundMessages[*Round2Broadcast
 		p.state.receivedRingPedersenCommitmentKeys[id] = b.Message.RingPedersenCommitmentKey
 
 		// step 3.1(a)
-		if b.Message.PaillierPublicKey.Group().N().TrueLen() < base.IFCKeyLength {
+		if b.Message.PaillierPublicKey.Group().N().TrueLen() < p.params.LogN() {
 			return nil, cggmp21.ErrValidationFailed.WithTag(base.IdentifiableAbortPartyIDTag, id).WithMessage("invalid modulus length")
 		}
-		if b.Message.RingPedersenCommitmentKey.Group().Modulus().TrueLen() < base.IFCKeyLength {
+		if b.Message.RingPedersenCommitmentKey.Group().Modulus().TrueLen() < p.params.LogN() {
 			return nil, cggmp21.ErrValidationFailed.WithTag(base.IdentifiableAbortPartyIDTag, id).WithMessage("invalid ring-Pedersen modulus length")
 		}
 		prmVerifier, err := p.state.prmfs.NewVerifier(p.state.prmVerifierCtx[id])

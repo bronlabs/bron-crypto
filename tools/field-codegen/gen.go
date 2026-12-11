@@ -4,24 +4,28 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"fmt"
-	addChainAst "github.com/mmcloughlin/addchain/acc/ast"
 	"math/big"
 	"os"
 	"reflect"
 	"slices"
 	"strconv"
 	"text/template"
+
+	addChainAst "github.com/mmcloughlin/addchain/acc/ast"
 )
 
-//go:embed field.go.tmpl
-var fieldTemplateString string
+//go:embed field_montgomery.go.tmpl
+var fieldMontgomeryTemplateString string
 
-func GenerateFieldType(goPackage, fileName, goType, sqrtCall string, e, limbs, bitLen uint64, rootOfUnity, progenitorExp, modulus *big.Int) {
+//go:embed field_solinas.go.tmpl
+var fieldSolinasTemplateString string
+
+func GenerateFieldType(in *Input, fileName string, e, limbs, bitLen uint64, rootOfUnity, progenitorExp, modulus *big.Int) {
 	type fieldModel struct {
 		Pkg                string
 		TypeName           string
-		FiatPkg            string
 		SqrtCall           string
+		InvCall            string
 		FiatPrefix         string
 		Modulus            string
 		E                  string
@@ -29,10 +33,15 @@ func GenerateFieldType(goPackage, fileName, goType, sqrtCall string, e, limbs, b
 		BitLen             string
 		ProgenitorExponent string
 		RootOfUnity        string
-		InvChain           *addChainAst.Chain
+		WideChunkWeight    string
+		InvExponent        string
 	}
 
-	tmpl := template.Must(template.New(goType).
+	templateString := fieldMontgomeryTemplateString
+	if in.Mode == SolinasMode {
+		templateString = fieldSolinasTemplateString
+	}
+	tmpl := template.Must(template.New(in.GoType).
 		Funcs(map[string]any{
 			"exprType": func(expr addChainAst.Expr) string {
 				return reflect.TypeOf(expr).Name()
@@ -52,27 +61,39 @@ func GenerateFieldType(goPackage, fileName, goType, sqrtCall string, e, limbs, b
 				return dict, nil
 			},
 		}).
-		Parse(fieldTemplateString),
+		Parse(templateString),
 	)
 
 	outFile := Must(os.Create(fileName))
 	defer outFile.Close()
 
-	rouBytes := make([]byte, 8*(((bitLen-1)/64)+1))
-	rootOfUnity.FillBytes(rouBytes)
+	fieldBytes := (bitLen + 7) / 8
+	// The weight 2^(8*(fieldBytes-1)) mod p of one chunk of SetBytesWide.
+	wideChunkWeight := new(big.Int).Lsh(big.NewInt(1), uint(8*(fieldBytes-1)))
+	wideChunkWeight.Mod(wideChunkWeight, modulus)
 
 	Must0(tmpl.Execute(outFile, fieldModel{
-		Pkg:                goPackage,
-		TypeName:           goType,
-		SqrtCall:           sqrtCall,
-		FiatPrefix:         FiatPrefix + goType,
+		Pkg:                in.GoPackage,
+		TypeName:           in.GoType,
+		SqrtCall:           in.SqrtFunc,
+		InvCall:            in.InvFunc,
+		FiatPrefix:         FiatPrefix + in.GoType,
 		Modulus:            biToArray(modulus),
 		E:                  strconv.Itoa(int(e)),
 		Limbs:              strconv.Itoa(int(limbs)),
 		BitLen:             strconv.Itoa(int(bitLen)),
 		ProgenitorExponent: biToArray(progenitorExp),
-		RootOfUnity:        hex.EncodeToString(rouBytes),
+		RootOfUnity:        hexBE(rootOfUnity, fieldBytes),
+		WideChunkWeight:    hexBE(wideChunkWeight, fieldBytes),
+		InvExponent:        biToArray(new(big.Int).Sub(modulus, big.NewInt(2))),
 	}))
+}
+
+// hexBE encodes bi as big-endian hex padded to size bytes, the input format of MustSetHex.
+func hexBE(bi *big.Int, size uint64) string {
+	buf := make([]byte, size)
+	bi.FillBytes(buf)
+	return hex.EncodeToString(buf)
 }
 
 func biToArray(bi *big.Int) string {
