@@ -11,6 +11,7 @@ import (
 	"github.com/bronlabs/bron-crypto/pkg/base/algebra"
 	"github.com/bronlabs/bron-crypto/pkg/base/curves"
 	"github.com/bronlabs/bron-crypto/pkg/base/datastructures/hashset"
+	"github.com/bronlabs/bron-crypto/pkg/base/utils"
 	"github.com/bronlabs/bron-crypto/pkg/commitments/hashcom"
 	rvole_softspoken "github.com/bronlabs/bron-crypto/pkg/mpc/rvole/softspoken"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/session"
@@ -70,6 +71,7 @@ type State[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.Pr
 	c              map[sharing.ID][]S
 	sk             S
 	pk             map[sharing.ID]P
+	nonce          P
 }
 
 // NewCosigner returns a new cosigner.
@@ -163,4 +165,24 @@ func (c *Cosigner[P, B, S]) SharingID() sharing.ID {
 // Quorum returns the protocol quorum.
 func (c *Cosigner[P, B, S]) Quorum() network.Quorum {
 	return c.ctx.Quorum()
+}
+
+// Suite returns the ECDSA suite the cosigner signs with.
+func (c *Cosigner[P, B, S]) Suite() *ecdsa.Suite[P, B, S] {
+	return c.suite
+}
+
+// PublicKey returns the public key of the cosigner's shard.
+func (c *Cosigner[P, B, S]) PublicKey() *ecdsa.PublicKey[P, B, S] {
+	return c.shard.PublicKey()
+}
+
+// Nonce returns the aggregated nonce point R computed in the last round; it
+// fails until the cosigner has produced its partial signature.
+func (c *Cosigner[P, B, S]) Nonce() (P, error) {
+	if utils.IsNil(c.state.nonce) {
+		var nilP P
+		return nilP, dkls23.ErrValidationFailed.WithMessage("the cosigner has not produced its partial signature")
+	}
+	return c.state.nonce, nil
 }
