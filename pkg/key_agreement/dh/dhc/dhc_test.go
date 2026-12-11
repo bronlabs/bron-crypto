@@ -1,6 +1,7 @@
 package dhc_test
 
 import (
+	"encoding/hex"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -12,6 +13,7 @@ import (
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/edwards25519"
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/k256"
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/p256"
+	"github.com/bronlabs/bron-crypto/pkg/base/curves/p521"
 	"github.com/bronlabs/bron-crypto/pkg/base/prng/pcg"
 	"github.com/bronlabs/bron-crypto/pkg/key_agreement/dh/dhc"
 )
@@ -31,6 +33,10 @@ func TestDHC_BasicRoundtrip(t *testing.T) {
 			t.Helper()
 			testRoundtrip(t, p256.NewCurve())
 		}},
+		{"p521", func(t *testing.T) {
+			t.Helper()
+			testRoundtrip(t, p521.NewCurve())
+		}},
 		{"edwards25519", func(t *testing.T) {
 			t.Helper()
 			testRoundtrip(t, edwards25519.NewPrimeSubGroup())
@@ -49,13 +55,67 @@ func TestDHC_BasicRoundtrip(t *testing.T) {
 	}
 }
 
+// TestDHC_RFC5903_P521 checks the ECDH shared secret of RFC 5903, Section 8.3
+// (521-bit random ECP group).
+func TestDHC_RFC5903_P521(t *testing.T) {
+	t.Parallel()
+
+	const (
+		iHex    = "0037ADE9319A89F4DABDB3EF411AACCCA5123C61ACAB57B5393DCE47608172A095AA85A30FE1C2952C6771D937BA9777F5957B2639BAB072462F68C27A57382D4A52"
+		gixHex  = "0015417E84DBF28C0AD3C278713349DC7DF153C897A1891BD98BAB4357C9ECBEE1E3BF42E00B8E380AEAE57C2D107564941885942AF5A7F4601723C4195D176CED3E"
+		giyHex  = "017CAE20B6641D2EEB695786D8C946146239D099E18E1D5A514C739D7CB4A10AD8A788015AC405D7799DC75E7B7D5B6CF2261A6A7F1507438BF01BEB6CA3926F9582"
+		rHex    = "0145BA99A847AF43793FDD0E872E7CDFA16BE30FDC780F97BCCC3F078380201E9C677D600B343757A3BDBF2A3163E4C2F869CCA7458AA4A4EFFC311F5CB151685EB9"
+		grxHex  = "00D0B3975AC4B799F5BEA16D5E13E9AF971D5E9B984C9F39728B5E5739735A219B97C356436ADC6E95BB0352F6BE64A6C2912D4EF2D0433CED2B6171640012D9460F"
+		gryHex  = "015C68226383956E3BD066E797B623C27CE0EAC2F551A10C2C724D9852077B87220B6536C5C408A1D2AEBB8E86D678AE49CB57091F4732296579AB44FCD17F0FC56A"
+		girxHex = "01144C7D79AE6956BC8EDB8E7C787C4521CB086FA64407F97894E5E6B2D79B04D1427E73CA4BAA240A34786859810C06B3C715A3A8CC3151F2BEE417996D19F3DDEA"
+	)
+	mustHex := func(s string) []byte {
+		b, err := hex.DecodeString(s)
+		require.NoError(t, err)
+		return b
+	}
+
+	curve := p521.NewCurve()
+	loadKeyPair := func(skHex, pkxHex, pkyHex string) (*dhc.ExtendedPrivateKey[*p521.Scalar], *dhc.PublicKey[*p521.Point, *p521.BaseFieldElement, *p521.Scalar]) {
+		seed, err := dhc.NewPrivateKey(mustHex(skHex))
+		require.NoError(t, err)
+		sk, err := dhc.ExtendPrivateKey(seed, curve.ScalarField())
+		require.NoError(t, err)
+		pk, err := dhc.PublicKeyOf(curve, sk)
+		require.NoError(t, err)
+		require.Equal(t, mustHex("04"+pkxHex+pkyHex), pk.Value().ToUncompressed())
+		return sk, pk
+	}
+
+	iSk, iPk := loadKeyPair(iHex, gixHex, giyHex)
+	rSk, rPk := loadKeyPair(rHex, grxHex, gryHex)
+
+	iShared, err := dhc.DeriveSharedSecret(iSk, rPk)
+	require.NoError(t, err)
+	rShared, err := dhc.DeriveSharedSecret(rSk, iPk)
+	require.NoError(t, err)
+	require.Equal(t, mustHex(girxHex), iShared.Bytes())
+	require.Equal(t, mustHex(girxHex), rShared.Bytes())
+}
+
+// randomScalarSeed returns a random big-endian seed of the scalar size,
+// truncated to the bit length of the field order so that it encodes a scalar
+// (P-521 has a 521-bit order in 66 bytes).
+func randomScalarSeed[S algebra.PrimeFieldElement[S]](t *testing.T, sf algebra.PrimeField[S]) []byte {
+	t.Helper()
+
+	seed := make([]byte, sf.ElementSize())
+	_, err := pcg.NewRandomised().Read(seed)
+	require.NoError(t, err)
+	seed[0] &= byte(1<<((sf.BitLen()-1)%8+1)) - 1
+	return seed
+}
+
 func testRoundtrip[P curves.Point[P, B, S], B algebra.FiniteFieldElement[B], S algebra.PrimeFieldElement[S]](t *testing.T, c curves.Curve[P, B, S]) {
 	t.Helper()
 
 	// Alice generates a key pair from random seed
-	aliceSeed := make([]byte, 32)
-	_, err := pcg.NewRandomised().Read(aliceSeed)
-	require.NoError(t, err)
+	aliceSeed := randomScalarSeed(t, c.ScalarField())
 	alicePrivateKeySeed, err := dhc.NewPrivateKey(aliceSeed)
 	require.NoError(t, err)
 	alicePrivateKey, err := dhc.ExtendPrivateKey(alicePrivateKeySeed, c.ScalarField())
@@ -65,9 +125,7 @@ func testRoundtrip[P curves.Point[P, B, S], B algebra.FiniteFieldElement[B], S a
 	require.NoError(t, err)
 
 	// Bob generates a key pair from random seed
-	bobSeed := make([]byte, 32)
-	_, err = pcg.NewRandomised().Read(bobSeed)
-	require.NoError(t, err)
+	bobSeed := randomScalarSeed(t, c.ScalarField())
 	bobPrivateKeySeed, err := dhc.NewPrivateKey(bobSeed)
 	require.NoError(t, err)
 	bobPrivateKey, err := dhc.ExtendPrivateKey(bobPrivateKeySeed, c.ScalarField())
