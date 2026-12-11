@@ -11,6 +11,4 @@ var (
 	ErrInvalidType = errs.New("invalid type")
 	// ErrNil represents nil.
 	ErrNil = errs.New("nil")
-	// ErrRandomSample represents random sample failed.
-	ErrRandomSample = errs.New("random sample failed")
 )

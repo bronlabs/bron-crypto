@@ -27,14 +27,17 @@ const (
 	// Section 1.4, Table 1.5, "best" row at s = 80) give the extra source bits
 	// that keep the extractor error ε_c of ⟨g, β⟩ with c fixed bits at
 	// ε_c · 2^-c ≤ 2^-s for every 0 ≤ c ≤ s, each fixed bit costing the
-	// adversary an abort with probability 1/2. The table lists six field
-	// sizes, 128, 192, 256, 384, 512 and 1024 bits, with overheads 79, 60, 38,
-	// 11, 14 and 26; the value here is their maximum, so the bound is proven
-	// for exactly those sizes (38 would do for 256-bit fields). The overhead is
-	// not monotone in the field size, so for any other size the figure is an
-	// extrapolation, not a cited bound; the rounding slack of OTCount covers
-	// the plausible cases (768 OTs for 521-bit fields against an interpolated
-	// 695 to 707) but a new field size deserves a look at the table.
+	// adversary an abort with probability 1/2. The s = 80 "best" row of the
+	// table lists eight field sizes, 32, 64, 128, 192, 256, 384, 512 and 1024
+	// bits, with overheads 98, 93, 79, 60, 38, 11, 14 and 26; the value here
+	// is the maximum over the sizes of at least 128 bits, so the bound is
+	// proven for exactly those six sizes (38 would do for 256-bit fields), and
+	// the 32- and 64-bit rows, which need more, are no field this library
+	// uses. The overhead is not monotone in the field size, so for any other
+	// size the figure is an extrapolation, not a cited bound; the rounding
+	// slack of OTCount covers the plausible cases (768 OTs for 521-bit fields
+	// against an interpolated 695 to 707) but a new field size deserves a look
+	// at the table.
 	seedAdaptiveOverhead = 79
 
 	expandLabel           = "BRON_CRYPTO-RVOLE-EXPAND-"

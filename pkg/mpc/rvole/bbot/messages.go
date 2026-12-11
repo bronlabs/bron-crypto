@@ -7,16 +7,17 @@ import (
 	"github.com/bronlabs/bron-crypto/pkg/base/algebra"
 	"github.com/bronlabs/bron-crypto/pkg/base/utils"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing"
-	"github.com/bronlabs/bron-crypto/pkg/ot/base/ecbbot"
+	"github.com/bronlabs/bron-crypto/pkg/ot/base/mrr21"
 )
 
-// Round1P2P carries round 1 peer-to-peer messages.
+// Round1P2P carries round 1 peer-to-peer messages: Alice's base-OT sender
+// message m_S.
 type Round1P2P[GE algebra.PrimeGroupElement[GE, SE], SE algebra.PrimeFieldElement[SE]] struct {
-	OtR1 *ecbbot.Round1P2P[GE, SE] `cbor:"OtR1"`
+	OtR1 *mrr21.SenderRound1P2P[GE, SE] `cbor:"OtR1"`
 }
 
 func (m *Round1P2P[GE, SE]) Validate(bob *Bob[GE, SE], from sharing.ID) error {
-	if m == nil || m.OtR1 == nil {
+	if m == nil || bob == nil || m.OtR1 == nil {
 		return ErrValidation.WithMessage("missing message")
 	}
 	if err := m.OtR1.Validate(bob.receiver, from); err != nil {
@@ -26,13 +27,14 @@ func (m *Round1P2P[GE, SE]) Validate(bob *Bob[GE, SE], from sharing.ID) error {
 	return nil
 }
 
-// Round2P2P carries round 2 peer-to-peer messages.
+// Round2P2P carries round 2 peer-to-peer messages: Bob's base-OT receiver
+// message, the ξ programmed POPFs.
 type Round2P2P[GE algebra.PrimeGroupElement[GE, SE], SE algebra.PrimeFieldElement[SE]] struct {
-	OtR2 *ecbbot.Round2P2P[GE, SE] `cbor:"OtR2"`
+	OtR2 *mrr21.ReceiverRound1P2P[GE, SE] `cbor:"OtR2"`
 }
 
 func (m *Round2P2P[GE, SE]) Validate(alice *Alice[GE, SE], from sharing.ID) error {
-	if m == nil || m.OtR2 == nil {
+	if m == nil || alice == nil || m.OtR2 == nil {
 		return ErrValidation.WithMessage("missing message")
 	}
 	if err := m.OtR2.Validate(alice.sender, from); err != nil {
@@ -49,12 +51,16 @@ type Round3P2P[GE algebra.PrimeGroupElement[GE, SE], SE algebra.PrimeFieldElemen
 	Mu     []byte `cbor:"mu"`
 }
 
-// Validate validates the message payload dimensions.
-func (r3 *Round3P2P[GE, SE]) Validate(bob *Bob[GE, SE], _ sharing.ID) error {
-	xi, l, rho := bob.xi, bob.suite.l, bob.rho
-	if r3 == nil {
+// Validate checks that from, the identity the session runner authenticated,
+// is Bob's counterparty and validates the message payload dimensions.
+func (r3 *Round3P2P[GE, SE]) Validate(bob *Bob[GE, SE], from sharing.ID) error {
+	if r3 == nil || bob == nil {
 		return ErrValidation.WithMessage("missing message")
 	}
+	if from != bob.copartyID {
+		return ErrValidation.WithMessage("message from party %d, expected %d", from, bob.copartyID)
+	}
+	xi, l, rho := bob.xi, bob.suite.l, bob.rho
 	if len(r3.ATilde) != xi {
 		return ErrValidation.WithMessage("invalid ATilde length")
 	}

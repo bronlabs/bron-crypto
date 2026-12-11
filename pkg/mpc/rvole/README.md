@@ -9,7 +9,7 @@ $i$. It is the multiplication step of DKLs23 signing.
 The protocol consumes $ξ$ random OTs whose outputs are keys and turns them into the
 correlation. Two subpackages supply the OTs: `softspoken` runs them as one
 `ot/extension/softspoken` extension over κ = 128 base OTs, `bbot` runs them directly as
-`ot/base/ecbbot` base OTs. This package holds what both share: the number of OTs
+`ot/base/mrr21` base OTs. This package holds what both share: the number of OTs
 (`OTCount`), the expansion of one OT output into a whole row (`ExpandRow`) and the
 derivation of the gadget vector (`DeriveGadget`).
 
@@ -37,7 +37,7 @@ Multiply: both keys k_j^0, k_j^1 of OT j                Choose: β ∈ {0,1}^ξ 
 ```
 
 - **One OT per row.** Row $j$ is governed by the single OT $j$: its output key, a
-  32-byte digest from the extension or a scalar from the base OT, is expanded by
+  128-bit block from the extension and from the base OT alike, is expanded by
   `ExpandRow` (cSHAKE256) into the ℓ + ρ field elements of the row. One choice bit
   therefore selects the whole row by construction, which is the
   $F_{EOTE}(Z_q^{ℓ+ρ}, ξ)$ model the DKLs23 proof assumes.
@@ -47,7 +47,8 @@ Multiply: both keys k_j^0, k_j^1 of OT j                Choose: β ∈ {0,1}^ξ 
   message, in particular no OT message, can influence it.
 - **Consistency check.** $θ$ is extracted from the session transcript after $ã$ is
   appended to it. Bob recomputes $μ$ from his rows and compares it in constant time; a
-  mismatch is `base.ErrAbort`, which the signing layer attributes to Alice.
+  mismatch is an identifiable abort attributed to Alice, the only party who could
+  have sent an inconsistent message.
 - **Parameters.** $ρ = ⌈\log q / κ⌉ = 2$ as in DKLs23, with κ = 128 the
   computational security parameter. $ξ$ = `OTCount(log q)` is $\log q + 2s + 79$
   rounded up to a multiple of 128: 512 for 256-bit fields at the library's $s$ = 80.
@@ -84,20 +85,28 @@ Multiply: both keys k_j^0, k_j^1 of OT j                Choose: β ∈ {0,1}^ξ 
   size it is an extrapolation, since the overhead is not monotone in the field size.
   `bbot` previously used 416 and `softspoken` 512. Asharov26's Variant III bounds the
   same game with a looser union bound, Theorem B.17, which evaluates to 1792 at
-  $s$ = 80 (the paper tabulates 1408 at $s$ = 60); DoernerRoy26's bound is tight and
+  $s$ = 80 (the paper tabulates 1405 at $s$ = 60); DoernerRoy26's bound is tight and
   sufficient.
 - **$θ$ must bind the OT transcript (Asharov26 §4.5).** In the endemic-OT hybrid a
   corrupt Alice who derives $θ$ from $ã$ alone can choose her OT outputs afterwards
-  and cancel the check completely. Here $θ$ comes from the session transcript: in
-  `softspoken` it holds the extension's columns and check responses before $ã$, and
-  Alice's outputs are fixed by her base-OT choice bits Δ and those columns; in `bbot`
-  it holds Alice's key-agreement message $m_S$, which together with Bob's POPFs fixes
-  her outputs. In both, Alice's outputs are determined before $θ$ exists.
+  and cancel the check completely. Here $θ$ comes from the session transcript, and
+  what matters is that Alice's OT outputs are a deterministic function of values fixed
+  before $θ$ exists: in `softspoken` her outputs are $H(q_j, j)$ and $H(q_j ⊕ Δ, j)$
+  with $q_j$ determined by her base-OT choice bits Δ, her seeds and Bob's columns, and
+  the columns and check responses are in the transcript before $ã$ (the base OTs may
+  run on another sub-context, as DKLs23 signing does, so $θ$ need not bind them); in
+  `bbot` the transcript holds Alice's key-agreement message $m_S$ and all of Bob's
+  POPFs, which fix her outputs. Any other value Alice uses for Bob's branch is an
+  offset on $ã$, which the check already models.
 - **$g$ fixed at the onset.** Earlier versions extracted $g$ from the session
   transcript at construction time, so it depended on whatever had been appended to
   that transcript before. `DeriveGadget` makes it a function of the session identifier
   alone: a $g$ that a party could grind through its messages would put a corrupt Alice
   in the game of Asharov26's Variant II, which the bound on $ξ$ above does not cover.
+  DoernerRoy26's table assumes a uniform seed; the session identifier comes from a
+  commit-then-reveal coin toss, which a corrupt party can only bias by aborting the
+  setup, an identifiable abort per rejected candidate, so $k$ bits of bias cost about
+  $2^k$ attributable aborts.
 - **$ρ$.** Asharov26 (Claim B.8) show that $ρ = 1$ suffices whenever
   $\log q ≥ κ + 2\log ξ$. $ρ = 2$ is kept: it costs one column of $ã$ and does not
   affect security.
@@ -109,7 +118,8 @@ Multiply: both keys k_j^0, k_j^1 of OT j                Choose: β ∈ {0,1}^ξ 
   oracle applied to $ã$ alone, so they bind the OT exchange.
 - The OT outputs are keys expanded into field elements rather than elements of
   $Z_q^{ℓ+ρ}$ drawn by the functionality; the rows are pseudorandom at the key's level.
-- A failed check is `base.ErrAbort`, attributed to Alice by the signing layer.
+- A failed check is an identifiable abort attributed to Alice; the paper only says
+  "Bob aborts".
 
 ## References
 <!-- paper[DKLs23]: docs/papers/2023-765_20231214_215030.pdf [Functionality 5.1; Protocol 5.2; Section 6, Claim 6.10] -->

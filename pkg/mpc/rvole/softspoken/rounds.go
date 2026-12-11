@@ -1,8 +1,6 @@
 package rvole_softspoken
 
 import (
-	"io"
-
 	"github.com/bronlabs/errs-go/errs"
 
 	"github.com/bronlabs/bron-crypto/pkg/base"
@@ -17,29 +15,19 @@ func (bob *Bob[P, B, S]) Round1() (r1 *Round1P2P[P, B, S], b S, err error) {
 		return nil, nilS, ErrValidation.WithMessage("invalid round")
 	}
 
-	beta := make([]byte, bob.xi/8)
-	if _, err := io.ReadFull(bob.prng, beta); err != nil {
-		return nil, nilS, errs.Wrap(err).WithMessage("cannot sample choices")
-	}
-
-	otR1, receiverOutput, err := bob.receiver.Round1(beta)
+	// The extension draws the ξ random choice bits β itself.
+	receiverOutput, otR1, err := bob.receiver.Extend(bob.xi)
 	if err != nil {
-		return nil, nilS, errs.Wrap(err).WithMessage("cannot run round 2 of receiver")
+		return nil, nilS, errs.Wrap(err).WithMessage("cannot run the OT extension")
 	}
-	if receiverOutput.InferredXi() != bob.xi {
-		return nil, nilS, ErrValidation.WithMessage("OT receiver output xi mismatch: got %d, expected %d", receiverOutput.InferredXi(), bob.xi)
+	if receiverOutput.L() != bob.xi {
+		return nil, nilS, ErrValidation.WithMessage("OT receiver output xi mismatch: got %d, expected %d", receiverOutput.L(), bob.xi)
 	}
-	if receiverOutput.InferredL() != 1 {
-		return nil, nilS, ErrValidation.WithMessage("OT receiver output l mismatch: got %d, expected 1", receiverOutput.InferredL())
-	}
-	if receiverOutput.InferredMessageBytesLen() == 0 {
-		return nil, nilS, ErrValidation.WithMessage("OT receiver output has inconsistent or empty message byte lengths")
-	}
-	bob.beta = receiverOutput.Choices
-	bob.gamma = make([][]S, len(receiverOutput.Messages))
-	for j, messages := range receiverOutput.Messages {
+	bob.beta = receiverOutput.Choices()
+	bob.gamma = make([][]S, bob.xi)
+	for j, key := range receiverOutput.Messages() {
 		// The whole row γ_j comes from the one key OT j delivered.
-		bob.gamma[j], err = rvole.ExpandRow(bob.suite.field, messages[0], bob.suite.l+bob.rho)
+		bob.gamma[j], err = rvole.ExpandRow(bob.suite.field, key[:], bob.suite.l+bob.rho)
 		if err != nil {
 			return nil, nilS, errs.Wrap(err).WithMessage("cannot expand row %d", j)
 		}
@@ -73,24 +61,18 @@ func (alice *Alice[P, B, S]) Round2(r1 *Round1P2P[P, B, S], a []S) (*Round2P2P[P
 		return nil, nil, errs.Wrap(err).WithMessage("invalid input")
 	}
 
-	senderOutput, err := alice.sender.Round2(r1.OtR1)
+	senderOutput, err := alice.sender.Extend(r1.OtR1)
 	if err != nil {
-		return nil, nil, errs.Wrap(err).WithMessage("cannot run round 2 of receiver")
+		return nil, nil, errs.Wrap(err).WithMessage("cannot run the OT extension")
 	}
-	if senderOutput.InferredXi() != alice.xi {
-		return nil, nil, ErrValidation.WithMessage("OT sender output xi mismatch: got %d, expected %d", senderOutput.InferredXi(), alice.xi)
+	if senderOutput.L() != alice.xi {
+		return nil, nil, ErrValidation.WithMessage("OT sender output xi mismatch: got %d, expected %d", senderOutput.L(), alice.xi)
 	}
-	if senderOutput.InferredL() != 1 {
-		return nil, nil, ErrValidation.WithMessage("OT sender output l mismatch: got %d, expected 1", senderOutput.InferredL())
-	}
-	if senderOutput.InferredMessageBytesLen() == 0 {
-		return nil, nil, ErrValidation.WithMessage("OT sender output has inconsistent or empty message byte lengths")
-	}
-	alice.alpha = make([][2][]S, len(senderOutput.Messages))
-	for j, messages := range senderOutput.Messages {
+	alice.alpha = make([][2][]S, alice.xi)
+	for j, keys := range senderOutput.Messages() {
 		// Both rows α_j^0, α_j^1 come from the two keys of OT j.
 		for c := range 2 {
-			alice.alpha[j][c], err = rvole.ExpandRow(alice.suite.field, messages[c][0], alice.suite.l+alice.rho)
+			alice.alpha[j][c], err = rvole.ExpandRow(alice.suite.field, keys[c][:], alice.suite.l+alice.rho)
 			if err != nil {
 				return nil, nil, errs.Wrap(err).WithMessage("cannot expand row %d, branch %d", j, c)
 			}
@@ -222,9 +204,11 @@ func (bob *Bob[P, B, S]) Round3(r2 *Round2P2P[P, B, S]) (d []S, err error) {
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("cannot get mu")
 	}
+	// A mismatch is an identifiable abort attributed to Alice, the only party
+	// who could have sent an inconsistent message.
 	_, isEq, _ := ct.CompareBytes(r2.Mu, mu)
 	if isEq != ct.True {
-		return nil, base.ErrAbort.WithMessage("consistency check failed") // the call site will treat this as identifiable. In the context of RVOLE, the culprit it trivially Alice.
+		return nil, base.ErrAbort.WithTag(base.IdentifiableAbortPartyIDTag, bob.copartyID).WithMessage("consistency check failed")
 	}
 
 	d = make([]S, bob.suite.l)

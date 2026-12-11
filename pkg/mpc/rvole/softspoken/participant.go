@@ -16,7 +16,7 @@ import (
 	"github.com/bronlabs/bron-crypto/pkg/mpc/rvole"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/session"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing"
-	"github.com/bronlabs/bron-crypto/pkg/ot/base/vsot"
+	"github.com/bronlabs/bron-crypto/pkg/ot"
 	"github.com/bronlabs/bron-crypto/pkg/ot/extension/softspoken"
 )
 
@@ -65,9 +65,22 @@ func newParticipant[P curves.Point[P, B, S], B algebra.FieldElement[B], S algebr
 		return nil, ErrValidation.WithMessage("invalid quorum size")
 	}
 
+	// κ = |q| of DKLs23 Protocol 5.2, taken as the encoded size of a field
+	// element, which is at least the bit length of q and so only ever
+	// over-provisions ξ and ρ (528 rather than 521 for P-521).
 	kappa := suite.field.ElementSize() * 8
 	xi := rvole.OTCount(kappa)
+	// ρ = ⌈|q|/λ_c⌉ (DKLs23 Protocol 5.2) is the number of masking columns â
+	// appended to Alice's input: the check compresses the ℓ input columns into
+	// ρ random combinations θ, each masked by one â_k, so the ρ check
+	// equations bind every row to the same input without revealing it.
 	rho := mathutils.CeilDiv(kappa, base.ComputationalSecurityBits)
+	// ρ = 1, which the formula gives for fields of at most λ_c bits, is only
+	// proven sound when log q ≥ λ_c + 2·log ξ (Asharov26, Claim B.8), which
+	// such fields violate; they are outside the proven regime and rejected.
+	if rho < 2 {
+		return nil, ErrValidation.WithMessage("field of %d bits is too small for the rVOLE check, need more than %d", kappa, base.ComputationalSecurityBits)
+	}
 
 	copartyID := slices.Collect(ctx.OtherPartiesOrdered())[0]
 	sessionID := ctx.SessionID()
@@ -84,19 +97,14 @@ func newParticipant[P curves.Point[P, B, S], B algebra.FieldElement[B], S algebr
 }
 
 // NewAlice returns a new Alice participant.
-func NewAlice[P curves.Point[P, B, S], B algebra.FieldElement[B], S algebra.PrimeFieldElement[S]](ctx *session.Context, suite *Suite[P, B, S], seeds *vsot.ReceiverOutput, prng io.Reader) (*Alice[P, B, S], error) {
+func NewAlice[P curves.Point[P, B, S], B algebra.FieldElement[B], S algebra.PrimeFieldElement[S]](ctx *session.Context, suite *Suite[P, B, S], seeds *ot.ReceiverOutput, prng io.Reader) (*Alice[P, B, S], error) {
 	p, err := newParticipant(ctx, suite, prng, 2)
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("could not create participant / gadget vector")
 	}
 	// One OT per row: the ℓ + ρ elements of a row are expanded from the single
 	// output of that OT, so Bob cannot pick a different choice bit per column.
-	softspokenSuite, err := softspoken.NewSuite(p.xi, 1, suite.hashFunc)
-	if err != nil {
-		return nil, errs.Wrap(err).WithMessage("could not create softspoken suite")
-	}
-
-	sender, err := softspoken.NewSender(ctx, seeds, softspokenSuite, prng)
+	sender, err := softspoken.NewSender(ctx, seeds)
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("could not create sender")
 	}
@@ -115,17 +123,12 @@ func NewAlice[P curves.Point[P, B, S], B algebra.FieldElement[B], S algebra.Prim
 }
 
 // NewBob returns a new Bob participant.
-func NewBob[P curves.Point[P, B, S], B algebra.FieldElement[B], S algebra.PrimeFieldElement[S]](ctx *session.Context, suite *Suite[P, B, S], seeds *vsot.SenderOutput, prng io.Reader) (*Bob[P, B, S], error) {
+func NewBob[P curves.Point[P, B, S], B algebra.FieldElement[B], S algebra.PrimeFieldElement[S]](ctx *session.Context, suite *Suite[P, B, S], seeds *ot.SenderOutput, prng io.Reader) (*Bob[P, B, S], error) {
 	p, err := newParticipant(ctx, suite, prng, 1)
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("could not create participant / gadget vector")
 	}
-	softspokenSuite, err := softspoken.NewSuite(p.xi, 1, suite.hashFunc)
-	if err != nil {
-		return nil, errs.Wrap(err).WithMessage("could not create softspoken suite")
-	}
-
-	receiver, err := softspoken.NewReceiver(ctx, seeds, softspokenSuite, prng)
+	receiver, err := softspoken.NewReceiver(ctx, seeds, prng)
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("could not create receiver")
 	}
