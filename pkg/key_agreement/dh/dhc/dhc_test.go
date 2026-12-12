@@ -10,6 +10,7 @@ import (
 	"github.com/bronlabs/bron-crypto/pkg/base/curves"
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/curve25519"
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/edwards25519"
+	"github.com/bronlabs/bron-crypto/pkg/base/curves/edwards448"
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/k256"
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/p256"
 	"github.com/bronlabs/bron-crypto/pkg/base/prng/pcg"
@@ -35,6 +36,10 @@ func TestDHC_BasicRoundtrip(t *testing.T) {
 			t.Helper()
 			testRoundtrip(t, edwards25519.NewPrimeSubGroup())
 		}},
+		{"edwards448", func(t *testing.T) {
+			t.Helper()
+			testRoundtrip(t, edwards448.NewPrimeSubGroup())
+		}},
 		{"curve25519", func(t *testing.T) {
 			t.Helper()
 			testRoundtripCurve25519(t, curve25519.NewPrimeSubGroup())
@@ -52,11 +57,10 @@ func TestDHC_BasicRoundtrip(t *testing.T) {
 func testRoundtrip[P curves.Point[P, B, S], B algebra.FiniteFieldElement[B], S algebra.PrimeFieldElement[S]](t *testing.T, c curves.Curve[P, B, S]) {
 	t.Helper()
 
-	// Alice generates a key pair from random seed
-	aliceSeed := make([]byte, 32)
-	_, err := pcg.NewRandomised().Read(aliceSeed)
+	// Alice generates a key pair from a random scalar's canonical encoding
+	aliceScalar, err := c.ScalarField().Random(pcg.NewRandomised())
 	require.NoError(t, err)
-	alicePrivateKeySeed, err := dhc.NewPrivateKey(aliceSeed)
+	alicePrivateKeySeed, err := dhc.NewPrivateKey(aliceScalar.Bytes())
 	require.NoError(t, err)
 	alicePrivateKey, err := dhc.ExtendPrivateKey(alicePrivateKeySeed, c.ScalarField())
 	require.NoError(t, err)
@@ -64,10 +68,10 @@ func testRoundtrip[P curves.Point[P, B, S], B algebra.FiniteFieldElement[B], S a
 	alicePublicKey, err := dhc.NewPublicKey(alicePublicKeyValue)
 	require.NoError(t, err)
 
-	// Bob generates a key pair from random seed
-	bobSeed := make([]byte, 32)
-	_, err = pcg.NewRandomised().Read(bobSeed)
+	// Bob generates a key pair from a random scalar's canonical encoding
+	bobScalar, err := c.ScalarField().Random(pcg.NewRandomised())
 	require.NoError(t, err)
+	bobSeed := bobScalar.Bytes()
 	bobPrivateKeySeed, err := dhc.NewPrivateKey(bobSeed)
 	require.NoError(t, err)
 	bobPrivateKey, err := dhc.ExtendPrivateKey(bobPrivateKeySeed, c.ScalarField())

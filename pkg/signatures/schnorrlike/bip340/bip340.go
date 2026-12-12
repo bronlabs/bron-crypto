@@ -43,14 +43,14 @@ const (
 )
 
 var (
-	_ schnorrlike.Scheme[*Variant, *k256.Point, *k256.Scalar, Message, *KeyGenerator, *Signer, *Verifier] = (*Scheme)(nil)
-	_ schnorrlike.Variant[*GroupElement, *Scalar, Message]                                                = (*Variant)(nil)
-	_ schnorrlike.KeyGenerator[*GroupElement, *Scalar]                                                    = (*KeyGenerator)(nil)
-	_ schnorrlike.Signer[*Variant, *GroupElement, *Scalar, Message]                                       = (*Signer)(nil)
+	_ schnorrlike.Scheme[*Variant, *PrivateKey, *k256.Point, *k256.Scalar, Message, *KeyGenerator, *Signer, *Verifier] = (*Scheme)(nil)
+	_ schnorrlike.Variant[*PrivateKey, *GroupElement, *Scalar, Message]                                                = (*Variant)(nil)
+	_ schnorrlike.KeyGenerator[*PrivateKey, *GroupElement, *Scalar]                                                    = (*KeyGenerator)(nil)
+	_ schnorrlike.Signer[*Variant, *PrivateKey, *GroupElement, *Scalar, Message]                                       = (*Signer)(nil)
 	_ schnorrlike.Verifier[*Variant, *GroupElement, *Scalar, Message]
 
-	_ mpcschnorr.MPCFriendlyScheme[*Variant, *GroupElement, *Scalar, Message, *KeyGenerator, *Signer, *Verifier] = (*Scheme)(nil)
-	_ mpcschnorr.MPCFriendlyVariant[*GroupElement, *Scalar, Message]                                             = (*Variant)(nil)
+	_ mpcschnorr.MPCFriendlyScheme[*Variant, *PrivateKey, *GroupElement, *Scalar, Message, *KeyGenerator, *Signer, *Verifier] = (*Scheme)(nil)
+	_ mpcschnorr.MPCFriendlyVariant[*GroupElement, *Scalar, Message]                                                          = (*Variant)(nil)
 )
 
 // NewPublicKey creates a BIP-340 public key from a secp256k1 curve point.
@@ -155,7 +155,7 @@ func (s *Scheme) Signer(privateKey *PrivateKey, opts ...SignerOption) (*Signer, 
 	variant := s.Variant()
 	out := &Signer{
 		aux: s.aux,
-		sg: schnorrlike.SignerTrait[*Variant, *GroupElement, *Scalar, Message]{
+		sg: schnorrlike.SignerTrait[*Variant, *PrivateKey, *GroupElement, *Scalar, Message]{
 			Sk: privateKey,
 			V:  variant,
 			Verifier: &Verifier{
@@ -249,7 +249,7 @@ type SignerOption = signatures.SignerOption[*Signer, Message, *Signature]
 
 // Signer produces BIP-340 signatures using deterministic nonce derivation.
 type Signer struct {
-	sg  schnorrlike.SignerTrait[*Variant, *GroupElement, *Scalar, Message]
+	sg  schnorrlike.SignerTrait[*Variant, *PrivateKey, *GroupElement, *Scalar, Message]
 	aux [AuxSizeBytes]byte
 }
 

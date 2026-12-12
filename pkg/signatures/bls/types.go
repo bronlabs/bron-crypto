@@ -715,3 +715,14 @@ func AggregateAll[
 	}
 	return result, nil
 }
+
+func _[
+	PK curves.PairingFriendlyPoint[PK, PKFE, Sig, SigFE, E, S], PKFE algebra.FieldElement[PKFE],
+	Sig curves.PairingFriendlyPoint[Sig, SigFE, PK, PKFE, E, S], SigFE algebra.FieldElement[SigFE],
+	E algebra.MultiplicativeGroupElement[E], S algebra.PrimeFieldElement[S],
+]() {
+	var (
+		_ signatures.ECPrivateKey[*PrivateKey[PK, PKFE, Sig, SigFE, E, S], *PublicKey[PK, PKFE, Sig, SigFE, E, S], PK, S] = (*PrivateKey[PK, PKFE, Sig, SigFE, E, S])(nil)
+		_ signatures.ECPublicKey[*PublicKey[PK, PKFE, Sig, SigFE, E, S], PK, S]                                           = (*PublicKey[PK, PKFE, Sig, SigFE, E, S])(nil)
+	)
+}

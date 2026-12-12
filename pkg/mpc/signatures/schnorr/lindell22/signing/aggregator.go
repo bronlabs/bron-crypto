@@ -16,6 +16,7 @@ import (
 	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing"
 	mpcschnorr "github.com/bronlabs/bron-crypto/pkg/mpc/signatures/schnorr"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/signatures/schnorr/lindell22"
+	"github.com/bronlabs/bron-crypto/pkg/signatures"
 	"github.com/bronlabs/bron-crypto/pkg/signatures/schnorrlike"
 )
 
@@ -50,10 +51,11 @@ func (a *Aggregator[VR, GE, S, M]) IsCosigning() bool {
 
 // NewAggregator creates a new signature aggregator for the given public material and scheme.
 func NewAggregator[
-	SCH mpcschnorr.MPCFriendlyScheme[VR, GE, S, M, KG, SG, VF],
-	VR mpcschnorr.MPCFriendlyVariant[GE, S, M],
+	SCH mpcschnorr.MPCFriendlyScheme[VR, SK, GE, S, M, KG, SG, VF],
+	VR mpcschnorr.MPCFriendlySigningVariant[SK, GE, S, M],
+	SK signatures.ECPrivateKey[SK, *schnorrlike.PublicKey[GE, S], GE, S],
 	GE algebra.PrimeGroupElement[GE, S], S algebra.PrimeFieldElement[S], M schnorrlike.Message,
-	KG schnorrlike.KeyGenerator[GE, S], SG schnorrlike.Signer[VR, GE, S, M], VF schnorrlike.Verifier[VR, GE, S, M],
+	KG schnorrlike.KeyGenerator[SK, GE, S], SG schnorrlike.Signer[VR, SK, GE, S, M], VF schnorrlike.Verifier[VR, GE, S, M],
 ](
 	pk *lindell22.PublicMaterial[GE, S],
 	scheme SCH,
@@ -89,10 +91,11 @@ func NewAggregator[
 
 // NewCosigningAggregator creates a new aggregator that is also a cosigner, enabling full identifiable abort.
 func NewCosigningAggregator[
-	SCH mpcschnorr.MPCFriendlyScheme[VR, GE, S, M, KG, SG, VF],
-	VR mpcschnorr.MPCFriendlyVariant[GE, S, M],
+	SCH mpcschnorr.MPCFriendlyScheme[VR, SK, GE, S, M, KG, SG, VF],
+	VR mpcschnorr.MPCFriendlySigningVariant[SK, GE, S, M],
+	SK signatures.ECPrivateKey[SK, *schnorrlike.PublicKey[GE, S], GE, S],
 	GE algebra.PrimeGroupElement[GE, S], S algebra.PrimeFieldElement[S], M schnorrlike.Message,
-	KG schnorrlike.KeyGenerator[GE, S], SG schnorrlike.Signer[VR, GE, S, M], VF schnorrlike.Verifier[VR, GE, S, M],
+	KG schnorrlike.KeyGenerator[SK, GE, S], SG schnorrlike.Signer[VR, SK, GE, S, M], VF schnorrlike.Verifier[VR, GE, S, M],
 ](
 	cosigner *Cosigner[GE, S, M],
 	pk *lindell22.PublicMaterial[GE, S],
