@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/bronlabs/errs-go/errs"
 
+	"github.com/bronlabs/bron-crypto/pkg/base"
 	"github.com/bronlabs/bron-crypto/pkg/base/serde"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing"
 	"github.com/bronlabs/bron-crypto/pkg/network"
@@ -353,4 +355,196 @@ func TestRouterBufferCapLatchesFailure(t *testing.T) {
 
 	_, err := router.ReceiveFrom(context.Background(), "wanted", 2)
 	require.ErrorIs(t, err, network.ErrReceiveBufferFull)
+}
+
+func TestRouterMessageCapIsPerSender(t *testing.T) {
+	t.Parallel()
+
+	delivery := newStubDelivery(1, 2, 3)
+	router := network.NewRouter(delivery)
+	defer router.Close()
+
+	for i := range 10000 {
+		delivery.deliver(t, 2, "junk-"+strconv.Itoa(i), nil)
+	}
+	delivery.deliver(t, 3, "wanted", []byte("honest"))
+
+	received, err := router.ReceiveFrom(context.Background(), "wanted", 3)
+	require.NoError(t, err)
+	require.Equal(t, []byte("honest"), received[3])
+}
+
+func TestRouterSenderByteBoundFailsRouter(t *testing.T) {
+	t.Parallel()
+
+	delivery := newStubDelivery(1, 2, 3)
+	router := network.NewRouter(delivery, network.WithMaxBufferedBytesPerSender(1024))
+	defer router.Close()
+
+	delivery.deliver(t, 3, "honest", make([]byte, 900))
+	for i := range 3 {
+		delivery.deliver(t, 2, "junk-"+strconv.Itoa(i), make([]byte, 400))
+	}
+
+	_, err := router.ReceiveFrom(context.Background(), "wanted", 2, 3)
+	require.ErrorIs(t, err, network.ErrReceiveBufferFull)
+	require.Empty(t, base.GetMaliciousIdentities[sharing.ID](err))
+}
+
+func TestRouterSenderByteBoundCountsAcrossNamespaces(t *testing.T) {
+	t.Parallel()
+
+	delivery := newStubDelivery(1, 2)
+	router := network.NewRouter(delivery, network.WithMaxBufferedBytesPerSender(1024))
+	defer router.Close()
+
+	delivery.deliver(t, 2, "a/cid", make([]byte, 600))
+	delivery.deliver(t, 2, "b/cid", make([]byte, 600))
+
+	_, err := router.Namespaced("c").ReceiveFrom(context.Background(), "cid", 2)
+	require.ErrorIs(t, err, network.ErrReceiveBufferFull)
+}
+
+func TestRouterDeliveredBytesAreReleased(t *testing.T) {
+	t.Parallel()
+
+	delivery := newStubDelivery(1, 2)
+	router := network.NewRouter(delivery, network.WithMaxBufferedBytesPerSender(1024))
+	defer router.Close()
+
+	delivery.deliver(t, 2, "round-0", make([]byte, 400))
+	for i := range 50 {
+		delivery.deliver(t, 2, "round-"+strconv.Itoa(i+1), make([]byte, 400))
+
+		received, err := router.ReceiveFrom(context.Background(), "round-"+strconv.Itoa(i), 2)
+		require.NoError(t, err)
+		require.Len(t, received[2], 400)
+	}
+}
+
+func TestRouterDefaultByteBound(t *testing.T) {
+	t.Parallel()
+
+	delivery := newStubDelivery(1, 2)
+	router := network.NewRouter(delivery)
+	defer router.Close()
+
+	payload := make([]byte, 3<<20)
+	for i := range 12 {
+		delivery.deliver(t, 2, "junk-"+strconv.Itoa(i), payload)
+	}
+
+	_, err := router.ReceiveFrom(context.Background(), "wanted", 2)
+	require.ErrorIs(t, err, network.ErrReceiveBufferFull)
+}
+
+func TestRouterRejectsNonPositiveByteBound(t *testing.T) {
+	t.Parallel()
+
+	delivery := newStubDelivery(1, 2)
+	require.Panics(t, func() { network.NewRouter(delivery, network.WithMaxBufferedBytesPerSender(0)) })
+	require.Panics(t, func() { network.NewRouter(delivery, network.WithMaxBufferedBytesPerSender(-1)) })
+}
+
+func TestRouterRejectsLongCorrelationID(t *testing.T) {
+	t.Parallel()
+
+	delivery := newStubDelivery(1, 2)
+	router := network.NewRouter(delivery)
+	defer router.Close()
+
+	delivery.deliver(t, 2, string(make([]byte, 257)), nil)
+
+	_, err := router.ReceiveFrom(context.Background(), "wanted", 2)
+	require.ErrorIs(t, err, network.ErrInvalidArgument)
+	require.Equal(t, []sharing.ID{2}, base.GetMaliciousIdentities[sharing.ID](err))
+}
+
+func TestRouterSendToRefusesLongCorrelationID(t *testing.T) {
+	t.Parallel()
+
+	delivery := newStubDelivery(1, 2)
+	router := network.NewRouter(delivery)
+	defer router.Close()
+
+	err := router.Namespaced(strings.Repeat("n", 253)).SendTo(context.Background(), "cid", map[sharing.ID][]byte{2: []byte("payload")})
+	require.ErrorIs(t, err, network.ErrInvalidArgument)
+	require.Empty(t, delivery.sentMessages())
+}
+
+type ledgerAccountant struct {
+	mu     sync.Mutex
+	held   map[sharing.ID]int
+	refuse error
+}
+
+func (a *ledgerAccountant) Reserve(from sharing.ID, n int) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if a.refuse != nil {
+		return a.refuse
+	}
+	a.held[from] += n
+	return nil
+}
+
+func (a *ledgerAccountant) Release(from sharing.ID, n int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.held[from] -= n
+}
+
+func (a *ledgerAccountant) snapshot() map[sharing.ID]int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	held := make(map[sharing.ID]int)
+	for id, n := range a.held {
+		if n != 0 {
+			held[id] = n
+		}
+	}
+	return held
+}
+
+func TestRouterAccountantRefusalFailsRouter(t *testing.T) {
+	t.Parallel()
+
+	accountant := &ledgerAccountant{
+		held:   make(map[sharing.ID]int),
+		refuse: network.ErrReceiveBufferFull.WithMessage("shared budget full"),
+	}
+	delivery := newStubDelivery(1, 2)
+	router := network.NewRouter(delivery, network.WithBufferAccountant(accountant))
+	defer router.Close()
+
+	delivery.deliver(t, 2, "junk", []byte("payload"))
+
+	_, err := router.ReceiveFrom(context.Background(), "wanted", 2)
+	require.ErrorIs(t, err, network.ErrReceiveBufferFull)
+}
+
+func TestRouterAccountantBalancesAfterDeliveryAndClose(t *testing.T) {
+	t.Parallel()
+
+	accountant := &ledgerAccountant{held: make(map[sharing.ID]int), refuse: nil}
+	delivery := newStubDelivery(1, 2, 3)
+	router := network.NewRouter(delivery, network.WithBufferAccountant(accountant))
+	defer router.Close()
+
+	delivery.deliver(t, 2, "r1", make([]byte, 100))
+	delivery.deliver(t, 3, "r1", make([]byte, 200))
+	delivery.deliver(t, 3, "early", make([]byte, 400))
+	delivery.deliver(t, 2, "r2", make([]byte, 300))
+
+	_, err := router.ReceiveFrom(context.Background(), "r1", 2, 3)
+	require.NoError(t, err)
+	_, err = router.ReceiveFrom(context.Background(), "r2", 2)
+	require.NoError(t, err)
+	require.Equal(t, map[sharing.ID]int{3: 400 + len("early")}, accountant.snapshot())
+
+	router.Close()
+	require.Empty(t, accountant.snapshot())
 }
