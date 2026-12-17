@@ -26,14 +26,17 @@ func TestExpandRow(t *testing.T) {
 
 	field := k256.NewScalarField()
 	prng := pcg.NewRandomised()
+	sid := make([]byte, 32)
+	_, err := io.ReadFull(prng, sid)
+	require.NoError(t, err)
 	key := make([]byte, 32)
-	_, err := io.ReadFull(prng, key)
+	_, err = io.ReadFull(prng, key)
 	require.NoError(t, err)
 
-	row, err := rvole.ExpandRow(field, key, 18)
+	row, err := rvole.ExpandRow(field, sid, key, 18)
 	require.NoError(t, err)
 	require.Len(t, row, 18)
-	again, err := rvole.ExpandRow(field, key, 18)
+	again, err := rvole.ExpandRow(field, sid, key, 18)
 	require.NoError(t, err)
 	for i := range row {
 		require.True(t, row[i].Equal(again[i]), "expansion must be deterministic")
@@ -42,15 +45,29 @@ func TestExpandRow(t *testing.T) {
 	other := make([]byte, 32)
 	_, err = io.ReadFull(prng, other)
 	require.NoError(t, err)
-	otherRow, err := rvole.ExpandRow(field, other, 18)
+	otherRow, err := rvole.ExpandRow(field, sid, other, 18)
 	require.NoError(t, err)
 	for i := range row {
 		require.False(t, row[i].Equal(otherRow[i]), "different keys must give different rows")
 	}
 
-	_, err = rvole.ExpandRow(field, key[:15], 1)
+	otherSession, err := rvole.ExpandRow(field, other, key, 18)
+	require.NoError(t, err)
+	for i := range row {
+		require.False(t, row[i].Equal(otherSession[i]), "the same key must give different rows in different sessions")
+	}
+	// The session identifier and the key do not run into each other.
+	shifted, err := rvole.ExpandRow(field, sid[:31], append([]byte{sid[31]}, key...), 18)
+	require.NoError(t, err)
+	for i := range row {
+		require.False(t, row[i].Equal(shifted[i]), "the split between session identifier and key must matter")
+	}
+
+	_, err = rvole.ExpandRow(field, nil, key, 1)
 	require.ErrorIs(t, err, rvole.ErrInvalidArgument)
-	_, err = rvole.ExpandRow(field, key, 0)
+	_, err = rvole.ExpandRow(field, sid, key[:15], 1)
+	require.ErrorIs(t, err, rvole.ErrInvalidArgument)
+	_, err = rvole.ExpandRow(field, sid, key, 0)
 	require.ErrorIs(t, err, rvole.ErrInvalidArgument)
 }
 

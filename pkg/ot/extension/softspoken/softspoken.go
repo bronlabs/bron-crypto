@@ -1,110 +1,49 @@
 package softspoken
 
 import (
-	"hash"
-
-	"github.com/bronlabs/errs-go/errs"
-
 	"github.com/bronlabs/bron-crypto/pkg/base"
+	"github.com/bronlabs/bron-crypto/pkg/base/binaryfields/bf128"
 	"github.com/bronlabs/bron-crypto/pkg/ot"
 )
 
 const (
-	// Kappa is the computational security parameter and number of seed OTs.
-	Kappa = base.ComputationalSecurityBits
+	// Kappa is the computational security parameter κ of KOS15 Figure 10: the
+	// number of base OTs, the width of the rows and of Δ and the length of the
+	// output messages, all one ot.Block.
+	Kappa = ot.BlockBits
+	// Sigma is the security parameter s of KOS15 Figure 10: the consistency
+	// check works over F_{2^Sigma} and every extension costs Sigma extra OTs
+	// that only serve the check. The figure takes s statistical, but the
+	// challenge is derived by Fiat–Shamir here, so a malicious receiver can
+	// brute-force a convenient challenge and DKLs23 Section 5.1 require every
+	// occurrence of s to be replaced by the computational parameter: hence
+	// base.ComputationalSecurityBits rather than base.StatisticalSecurityBits.
+	// It is also the block size of the check, so the extension length ℓ must
+	// be a multiple of it.
+	Sigma = base.ComputationalSecurityBits
+	// MaxExtension is the largest ℓ one Extend may produce; it keeps the size
+	// of one extension below the CBOR array limit for OT outputs. For larger
+	// batches, make successive Extend calls on the same participants.
+	MaxExtension = 1 << 16
 
-	// Sigma is the statistical security parameter.
-	// Note: We apply the Fiat-Shamir transform using RO, and the
-	// protocol retains UC security. This reduces the protocol to a single round
-	// from receiver to sender (after the initial setup). Because the adversary
-	// can attempt to find a convenient challenge by brute force under this optimization,
-	// each occurrence of the statistical parameter (s in the notation of Keller
-	// et al.) in the original protocol must be replaced by the computational security parameter.
-	Sigma      = base.ComputationalSecurityBits
-	SigmaBytes = base.ComputationalSecurityBytesCeil
+	sigmaBytes = Sigma / 8
+
+	// protocolDomainSeparator is appended to the session transcript when a
+	// participant is created.
+	protocolDomainSeparator = "BRON_CRYPTO-SOFTSPOKEN-"
+	// uLabel labels the receiver's columns u_1..u_κ, which both parties append
+	// to the transcript at every extension before the challenge is derived.
+	uLabel = "BRON_CRYPTO-SOFTSPOKEN-U-"
+	// chiLabel labels the extraction of the Fiat–Shamir challenge χ.
+	chiLabel = "BRON_CRYPTO-SOFTSPOKEN-CHALLENGE"
+	// responseLabel labels the receiver's check responses x̄, t̄¹..t̄^κ, which
+	// both parties append to the transcript.
+	responseLabel = "BRON_CRYPTO-SOFTSPOKEN-RESPONSE-"
+	// hashInstanceLabel labels the extraction of the hash instance of one
+	// extension from the transcript.
+	hashInstanceLabel = "BRON_CRYPTO-SOFTSPOKEN-HASH-INSTANCE"
 )
 
-type Suite struct {
-	ot.DefaultSuite
-
-	hashFunc func() hash.Hash
-}
-
-// NewSuite configures SoftSpokenOT for batch size xi, block length l, and hash function.
-//
-// The l blocks of one OT are not bound to one choice bit: the receiver's
-// choice vector x' is meant to be l copies of x, but the consistency check
-// only verifies a linear collapse of x', so a malicious receiver can pick a
-// different bit per block without being detected. Callers that need one
-// choice bit per OT must use l = 1 and expand the output themselves, as
-// mpc/rvole does.
-func NewSuite(xi, l int, hashFunc func() hash.Hash) (*Suite, error) {
-	if hashFunc == nil {
-		return nil, ot.ErrInvalidArgument.WithMessage("hashFunc cannot be nil")
-	}
-	defaultSuite, err := ot.NewDefaultSuite(xi, l)
-	if err != nil {
-		return nil, errs.Wrap(err).WithMessage("failed to create default OT suite")
-	}
-	if (xi % 8) != 0 {
-		return nil, ot.ErrInvalidArgument.WithMessage("invalid xi")
-	}
-	if ((xi * l) % Sigma) != 0 {
-		return nil, ot.ErrInvalidArgument.WithMessage("invalid xi or l; (xi * l) must be multiple of %d for consistency check", Sigma)
-	}
-
-	s := &Suite{*defaultSuite, hashFunc}
-	return s, nil
-}
-
-// SenderOutput holds the sender's SoftSpoken outputs.
-type SenderOutput struct {
-	ot.SenderOutput[[]byte]
-}
-
-// InferredMessageBytesLen infers the message byte length, returning 0 on inconsistency.
-func (so *SenderOutput) InferredMessageBytesLen() int {
-	if len(so.Messages) == 0 {
-		return 0
-	}
-	if len(so.Messages[0][0]) == 0 || len(so.Messages[0][1]) == 0 {
-		return 0
-	}
-	l := len(so.Messages[0][0][0])
-	for _, messages := range so.Messages {
-		for _, message := range messages[0] {
-			if len(message) != l {
-				return 0
-			}
-		}
-		for _, message := range messages[1] {
-			if len(message) != l {
-				return 0
-			}
-		}
-	}
-	return l
-}
-
-type ReceiverOutput struct {
-	ot.ReceiverOutput[[]byte]
-}
-
-// InferredMessageBytesLen infers the message byte length, returning 0 on inconsistency.
-func (ro *ReceiverOutput) InferredMessageBytesLen() int {
-	if len(ro.Messages) == 0 {
-		return 0
-	}
-	if len(ro.Messages[0]) == 0 {
-		return 0
-	}
-	l := len(ro.Messages[0][0])
-	for _, messages := range ro.Messages {
-		for _, message := range messages {
-			if len(message) != l {
-				return 0
-			}
-		}
-	}
-	return l
-}
+// The check works in the field of bf128, so Sigma is tied to its size; this
+// fails to compile if either moves.
+var _ = ([1]struct{}{})[Sigma-bf128.FieldElementSize*8]

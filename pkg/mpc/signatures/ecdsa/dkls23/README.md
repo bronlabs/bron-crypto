@@ -9,9 +9,9 @@ protocol, the key share `Shard` (built from a base shard by `keygen`) and the
 into an ECDSA signature. The signing protocol lives in two subpackages, which differ in
 the random VOLE of `mpc/rvole` they use for the multiplications:
 
-- `signing_softspoken`: the rVOLE over the SoftSpokenOT extension on `ot/base/ecbbot`
+- `signing_softspoken`: the rVOLE over the SoftSpokenOT extension on `ot/base/mrr21`
   base OTs, both run inside the session; five rounds, two of them for the base OTs.
-- `signing_bbot`: the rVOLE directly on `ot/base/ecbbot` base OTs without an
+- `signing_bbot`: the rVOLE directly on `ot/base/mrr21` base OTs without an
   extension; four rounds, at a higher cost since every rVOLE row is a public-key
   operation.
 

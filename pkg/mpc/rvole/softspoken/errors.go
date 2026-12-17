@@ -9,6 +9,4 @@ var (
 	ErrValidation = errs.New("validation failed")
 	// ErrNil represents nil.
 	ErrNil = errs.New("nil")
-	// ErrRandomSample represents random sample failed.
-	ErrRandomSample = errs.New("random sample failed")
 )

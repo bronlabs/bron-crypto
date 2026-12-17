@@ -2,7 +2,6 @@ package rvole_softspoken_test
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"io"
 	"testing"
 
@@ -17,7 +16,6 @@ import (
 	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing"
 	"github.com/bronlabs/bron-crypto/pkg/network/testutils"
 	"github.com/bronlabs/bron-crypto/pkg/ot"
-	"github.com/bronlabs/bron-crypto/pkg/ot/base/vsot"
 	"github.com/bronlabs/bron-crypto/pkg/ot/extension/softspoken"
 )
 
@@ -28,8 +26,7 @@ func Test_HappyPath(t *testing.T) {
 	prng := pcg.NewRandomised()
 
 	curve := k256.NewCurve()
-	hashFunc := sha256.New
-	suite, err := rvole_softspoken.NewSuite(L, curve, hashFunc)
+	suite, err := rvole_softspoken.NewSuite(L, curve)
 	require.NoError(t, err)
 	senderSeeds, receiverSeeds := generateSeeds(t, prng)
 
@@ -85,8 +82,7 @@ func TestRound2ValidateAcceptsZeroCoordinates(t *testing.T) {
 	prng := pcg.NewRandomised()
 
 	curve := k256.NewCurve()
-	hashFunc := sha256.New
-	suite, err := rvole_softspoken.NewSuite(L, curve, hashFunc)
+	suite, err := rvole_softspoken.NewSuite(L, curve)
 	require.NoError(t, err)
 	senderSeeds, receiverSeeds := generateSeeds(t, prng)
 
@@ -118,33 +114,27 @@ func TestRound2ValidateAcceptsZeroCoordinates(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func generateSeeds(tb testing.TB, prng io.Reader) (senderSeeds *vsot.SenderOutput, receiverSeeds *vsot.ReceiverOutput) {
+// generateSeeds fabricates the outputs of κ base OTs with the roles reversed:
+// Alice, the extension sender, gets the chosen seeds and Δ; Bob, the extension
+// receiver, both seeds of every base OT.
+func generateSeeds(tb testing.TB, prng io.Reader) (senderSeeds *ot.SenderOutput, receiverSeeds *ot.ReceiverOutput) {
 	tb.Helper()
-	receiverSeeds = &vsot.ReceiverOutput{
-		ot.ReceiverOutput[[]byte]{
-			Choices:  make([]byte, softspoken.Kappa/8),
-			Messages: make([][][]byte, softspoken.Kappa),
-		},
-	}
-	senderSeeds = &vsot.SenderOutput{
-		ot.SenderOutput[[]byte]{
-			Messages: make([][2][][]byte, softspoken.Kappa),
-		},
-	}
-	_, err := io.ReadFull(prng, receiverSeeds.Choices)
+	choices := make(ot.Choices, softspoken.Kappa/8)
+	_, err := io.ReadFull(prng, choices)
 	require.NoError(tb, err)
+	pairs := make([][2]ot.Block, softspoken.Kappa)
+	chosen := make([]ot.Block, softspoken.Kappa)
 	for i := range softspoken.Kappa {
-		m0 := make([]byte, 32)
-		_, err := io.ReadFull(prng, m0)
+		_, err := io.ReadFull(prng, pairs[i][0][:])
 		require.NoError(tb, err)
-		m1 := make([]byte, 32)
-		_, err = io.ReadFull(prng, m1)
+		_, err = io.ReadFull(prng, pairs[i][1][:])
 		require.NoError(tb, err)
-		c := (receiverSeeds.Choices[i/8] >> (i % 8)) & 0b1
-		senderSeeds.Messages[i][0] = [][]byte{m0}
-		senderSeeds.Messages[i][1] = [][]byte{m1}
-		receiverSeeds.Messages[i] = senderSeeds.Messages[i][c]
+		chosen[i] = pairs[i][choices.Bit(i)]
 	}
+	senderSeeds, err = ot.NewSenderOutput(pairs)
+	require.NoError(tb, err)
+	receiverSeeds, err = ot.NewReceiverOutput(choices, chosen)
+	require.NoError(tb, err)
 
 	return senderSeeds, receiverSeeds
 }
@@ -165,7 +155,7 @@ func TestRound3RejectsTamperedMessage(t *testing.T) {
 
 			const L = 2
 			prng := pcg.NewRandomised()
-			suite, err := rvole_softspoken.NewSuite(L, k256.NewCurve(), sha256.New)
+			suite, err := rvole_softspoken.NewSuite(L, k256.NewCurve())
 			require.NoError(t, err)
 			senderSeeds, receiverSeeds := generateSeeds(t, prng)
 
@@ -191,6 +181,7 @@ func TestRound3RejectsTamperedMessage(t *testing.T) {
 			tamper(r2)
 			_, err = bob.Round3(ntu.CBORRoundTrip(t, r2))
 			require.ErrorIs(t, err, base.ErrAbort)
+			require.Equal(t, []sharing.ID{aliceID}, base.GetMaliciousIdentities[sharing.ID](err), "attributed to Alice")
 		})
 	}
 }
@@ -200,7 +191,7 @@ func TestRound2RejectsBadInput(t *testing.T) {
 
 	const L = 2
 	prng := pcg.NewRandomised()
-	suite, err := rvole_softspoken.NewSuite(L, k256.NewCurve(), sha256.New)
+	suite, err := rvole_softspoken.NewSuite(L, k256.NewCurve())
 	require.NoError(t, err)
 	senderSeeds, receiverSeeds := generateSeeds(t, prng)
 	quorum := hashset.NewComparable[sharing.ID](1, 2).Freeze()
