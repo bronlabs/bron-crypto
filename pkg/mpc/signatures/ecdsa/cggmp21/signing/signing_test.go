@@ -39,6 +39,9 @@ import (
 
 func TestSigning_Threshold2Of3(t *testing.T) {
 	t.Parallel()
+	if testing.Short() {
+		t.Skip("short mode signs only over shards from the DKG")
+	}
 
 	prng := baseprng.NewThreadSafeReader(pcg.NewRandomised())
 	curve := k256.NewCurve()
@@ -111,6 +114,9 @@ func TestSigning_Threshold2Of3(t *testing.T) {
 // 528-bit kappa needs a Paillier modulus of at least l' + epsilon = 3696 bits.
 func TestSigning_Threshold2Of3_P521(t *testing.T) {
 	t.Parallel()
+	if testing.Short() {
+		t.Skip("short mode signs only over shards from the DKG")
+	}
 
 	prng := baseprng.NewThreadSafeReader(pcg.NewRandomised())
 	curve := p521.NewCurve()

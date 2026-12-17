@@ -49,6 +49,9 @@ var testHashFuncs = []crypto.Hash{crypto.SHA256, crypto.BLAKE2b_512}
 
 func TestHappyPath(t *testing.T) {
 	t.Parallel()
+	if testing.Short() {
+		t.Skip("short mode signs only over shards from the DKG")
+	}
 
 	for _, total := range testAccessStructure {
 		t.Run(fmt.Sprintf("total=%d", total), func(t *testing.T) {
@@ -90,6 +93,9 @@ func TestHappyPathWithDKG(t *testing.T) {
 	for _, total := range testAccessStructure {
 		t.Run(fmt.Sprintf("total=%d", total), func(t *testing.T) {
 			t.Parallel()
+			if testing.Short() && total != 3 {
+				t.Skip("short mode runs only the three-party DKG")
+			}
 			for _, ch := range testHashFuncs {
 				t.Run(fmt.Sprintf("hash func=%s", ch.String()), func(t *testing.T) {
 					t.Parallel()
@@ -103,6 +109,9 @@ func TestHappyPathWithDKG(t *testing.T) {
 					})
 					t.Run("P256", func(t *testing.T) {
 						t.Parallel()
+						if testing.Short() {
+							t.Skip("short mode signs only on secp256k1 and P-521")
+						}
 						curve := p256.NewCurve()
 						suite, err := ecdsa.NewSuite(curve, hashFunc)
 						require.NoError(t, err)
