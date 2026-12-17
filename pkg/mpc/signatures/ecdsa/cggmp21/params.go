@@ -36,10 +36,7 @@ func NewParameters[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S al
 	}
 
 	scalarField := algebra.StructureMustBeAs[algebra.PrimeField[S]](curve.ScalarStructure())
-	kappa := nextMultipleOf8(scalarField.BitLen())
-	l := kappa
-	epsilon := l + kappa
-	lPrime := l + epsilon + 2*l
+	kappa, l, epsilon, lPrime := rangeParameters(scalarField.BitLen())
 	logN := paillierKeyLen
 	if logN < lPrime+epsilon {
 		return nil, ErrFailed.WithMessage("key length too short")
@@ -92,6 +89,35 @@ func (p *Parameters[P, B, S]) LogN() int {
 	return p.logN
 }
 
-func nextMultipleOf8(x int) int {
-	return (x + 7) &^ 7
+// PaillierKeyLength returns the bit length of the Paillier and ring-Pedersen
+// moduli the key generation samples for a curve: base.IFCKeyLength, or, when
+// the range parameters need a larger modulus, l' + epsilon rounded up to the
+// next multiple of 256 bits. A 256-bit curve gets 3072 bits; P-521, whose kappa
+// is 528, gets 3840 bits.
+func PaillierKeyLength[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]](curve sigecdsa.Curve[P, B, S]) (int, error) {
+	if utils.IsNil(curve) {
+		return 0, ErrNil.WithMessage("curve")
+	}
+	scalarField := algebra.StructureMustBeAs[algebra.PrimeField[S]](curve.ScalarStructure())
+	_, _, epsilon, lPrime := rangeParameters(scalarField.BitLen())
+	return max(base.IFCKeyLength, nextMultipleOf(lPrime+epsilon, paillierKeyLengthGranularity)), nil
+}
+
+// paillierKeyLengthGranularity keeps the moduli of PaillierKeyLength at the
+// conventional IFC sizes, with prime factors of a whole number of 64-bit words.
+const paillierKeyLengthGranularity = 256
+
+// rangeParameters derives the CGGMP21 range parameters (Section C.1) from the
+// bit length of the curve order: kappa is the order rounded up to a byte,
+// l = kappa, epsilon = l + kappa and l' = l + epsilon + 2l.
+func rangeParameters(scalarBits int) (kappa, l, epsilon, lPrime int) {
+	kappa = nextMultipleOf(scalarBits, 8)
+	l = kappa
+	epsilon = l + kappa
+	lPrime = l + epsilon + 2*l
+	return kappa, l, epsilon, lPrime
+}
+
+func nextMultipleOf(x, m int) int {
+	return (x + m - 1) / m * m
 }

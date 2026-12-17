@@ -1,7 +1,6 @@
 package signing_softspoken
 
 import (
-	"crypto/sha256"
 	"encoding/binary"
 	"io"
 	"maps"
@@ -23,7 +22,7 @@ import (
 	"github.com/bronlabs/bron-crypto/pkg/mpc/signatures/ecdsa/dkls23"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/zero/przs"
 	"github.com/bronlabs/bron-crypto/pkg/network"
-	"github.com/bronlabs/bron-crypto/pkg/ot/base/ecbbot"
+	"github.com/bronlabs/bron-crypto/pkg/ot"
 	"github.com/bronlabs/bron-crypto/pkg/ot/extension/softspoken"
 	"github.com/bronlabs/bron-crypto/pkg/signatures/ecdsa"
 )
@@ -57,33 +56,24 @@ func (c *Cosigner[P, B, S]) Round2(r1u network.RoundMessages[*Round1P2P[P, B, S]
 		return nil, errs.Wrap(err).WithMessage("invalid input")
 	}
 
-	globalOtTape := c.ctx.Transcript().Clone()
-	globalOtTape.AppendDomainSeparator(otRandomizerLabel)
 	r2u := hashmap.NewComparable[sharing.ID, *Round2P2P[P, B, S]]()
 	for id := range c.ctx.OtherPartiesOrdered() {
 		uOut := new(Round2P2P[P, B, S])
 		uIn, _ := r1u.Get(id)
-		choices := make([]byte, (softspoken.Kappa+7)/8)
+		// The base-OT choice bits become Δ of the extension in which this
+		// party is Alice.
+		choices := make(ot.Choices, softspoken.Kappa/8)
 		_, err := io.ReadFull(c.prng, choices)
 		if err != nil {
 			return nil, errs.Wrap(err).WithMessage("cannot sample choices")
 		}
-		var seed *ecbbot.ReceiverOutput[S]
-		uOut.OtR2, seed, err = c.baseOtReceivers[id].Round2(uIn.OtR1, choices)
+		uOut.OtR2, err = c.baseOtReceivers[id].Round1(choices)
 		if err != nil {
-			return nil, errs.Wrap(err).WithMessage("cannot run round 2 of VSOT party")
+			return nil, errs.Wrap(err).WithMessage("cannot run round 1 of base OT receiver")
 		}
-
-		otTape := globalOtTape.Clone()
-		otTape.AppendBytes(otRandomizerSender, binary.LittleEndian.AppendUint64(nil, uint64(c.ctx.HolderID())))
-		otTape.AppendBytes(otRandomizerReceiver, binary.LittleEndian.AppendUint64(nil, uint64(id)))
-		otKey, err := otTape.ExtractBytes(otRandomizerKey, 32)
+		c.state.baseOtReceiverOutputs[id], err = c.baseOtReceivers[id].Round2(uIn.OtR1)
 		if err != nil {
-			return nil, errs.Wrap(err).WithMessage("cannot extract OT randomizer key")
-		}
-		c.state.baseOtReceiverOutputs[id], err = seed.ToBitsOutput(baseOtMessageLength, otKey)
-		if err != nil {
-			return nil, errs.Wrap(err).WithMessage("cannot convert seed to bits output")
+			return nil, errs.Wrap(err).WithMessage("cannot run round 2 of base OT receiver")
 		}
 		r2u.Put(id, uOut)
 	}
@@ -100,9 +90,6 @@ func (c *Cosigner[P, B, S]) Round3(r2u network.RoundMessages[*Round2P2P[P, B, S]
 	if err := network.ValidateIncomingMessages(c, c.ctx.OtherPartiesOrdered(), r2u); err != nil {
 		return nil, nil, errs.Wrap(err).WithMessage("invalid input")
 	}
-
-	globalOtTape := c.ctx.Transcript().Clone()
-	globalOtTape.AppendDomainSeparator(otRandomizerLabel)
 
 	var err error
 	c.state.ck, err = hashcom.ExtractCommitmentKey(c.ctx.Transcript(), ckLabel)
@@ -130,7 +117,7 @@ func (c *Cosigner[P, B, S]) Round3(r2u network.RoundMessages[*Round2P2P[P, B, S]
 		BigRCommitment: c.state.bigRCommitment[c.ctx.HolderID()],
 	}
 
-	mulSuite, err := rvole_softspoken.NewSuite(2, c.suite.Curve(), sha256.New)
+	mulSuite, err := rvole_softspoken.NewSuite(2, c.suite.Curve())
 	if err != nil {
 		return nil, nil, errs.Wrap(err).WithMessage("cannot create mul suite")
 	}
@@ -139,21 +126,11 @@ func (c *Cosigner[P, B, S]) Round3(r2u network.RoundMessages[*Round2P2P[P, B, S]
 		uOut := new(Round3P2P[P, B, S])
 		uIn, _ := r2u.Get(id)
 
-		seed, err := c.baseOtSenders[id].Round3(uIn.OtR2)
+		// A malformed POPF is an identifiable abort the base OT attributes to
+		// its author.
+		c.state.baseOtSenderOutputs[id], err = c.baseOtSenders[id].Round2(uIn.OtR2)
 		if err != nil {
-			return nil, nil, errs.Wrap(err).WithMessage("cannot run round 3 of VSOT party")
-		}
-
-		otTape := globalOtTape.Clone()
-		otTape.AppendBytes(otRandomizerSender, binary.LittleEndian.AppendUint64(nil, uint64(id)))
-		otTape.AppendBytes(otRandomizerReceiver, binary.LittleEndian.AppendUint64(nil, uint64(c.ctx.HolderID())))
-		otKey, err := otTape.ExtractBytes(otRandomizerKey, base.CollisionResistanceBytesCeil)
-		if err != nil {
-			return nil, nil, errs.Wrap(err).WithMessage("cannot extract OT randomizer key")
-		}
-		c.state.baseOtSenderOutputs[id], err = seed.ToBitsOutput(baseOtMessageLength, otKey)
-		if err != nil {
-			return nil, nil, errs.Wrap(err).WithMessage("cannot convert seed to bits output")
+			return nil, nil, errs.Wrap(err).WithMessage("cannot run round 2 of base OT sender")
 		}
 		aliceSeed, ok := c.state.baseOtReceiverOutputs[id]
 		if !ok {
@@ -240,10 +217,8 @@ func (c *Cosigner[P, B, S]) Round4(r3b network.RoundMessages[*Round3Broadcast[P,
 		uOut.MulR2, c.state.c[id], err = c.aliceMul[id].Round2(uIn.MulR1, []S{c.state.r, c.state.sk})
 		if err != nil {
 			// An abort here is the extension's consistency check failing on
-			// the counterparty's columns, which only the counterparty can cause.
-			if errs.Is(err, base.ErrAbort) {
-				return nil, nil, errs.Wrap(err).WithTag(base.IdentifiableAbortPartyIDTag, id).WithMessage("cannot run alice mul round2")
-			}
+			// the counterparty's columns; the extension attributes it to the
+			// counterparty and the tag survives the wrap.
 			return nil, nil, errs.Wrap(err).WithMessage("cannot run alice mul round2")
 		}
 		uOut.GammaU = c.suite.Curve().ScalarBaseMul(c.state.c[id][0])
@@ -279,11 +254,10 @@ func (c *Cosigner[P, B, S]) Round5(r4b network.RoundMessages[*Round4Broadcast[P,
 		}
 		c.state.bigR[id] = bIn.BigR
 
+		// A failed rVOLE check is attributed to the counterparty by the rVOLE
+		// itself; the tag survives the wrap.
 		d, err := c.bobMul[id].Round3(uIn.MulR2)
 		if err != nil {
-			if errs.Is(err, base.ErrAbort) {
-				return nil, errs.Wrap(err).WithTag(base.IdentifiableAbortPartyIDTag, id).WithMessage("cannot run Bob mul round3")
-			}
 			return nil, errs.Wrap(err).WithMessage("cannot run Bob mul round3")
 		}
 		if !c.state.bigR[id].ScalarMul(c.state.chi[id]).Sub(uIn.GammaU).Equal(c.suite.Curve().ScalarBaseMul(d[0])) {

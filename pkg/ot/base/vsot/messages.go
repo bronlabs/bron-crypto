@@ -1,105 +1,127 @@
 package vsot
 
 import (
+	"github.com/bronlabs/errs-go/errs"
+
 	"github.com/bronlabs/bron-crypto/pkg/base/algebra"
-	"github.com/bronlabs/bron-crypto/pkg/base/curves"
+	"github.com/bronlabs/bron-crypto/pkg/base/utils"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing"
 	"github.com/bronlabs/bron-crypto/pkg/ot"
 	"github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compiler"
 )
 
-// Round1P2P carries B=bG and its proof of knowledge from the sender.
-type Round1P2P[P curves.Point[P, B, S], B algebra.FieldElement[B], S algebra.PrimeFieldElement[S]] struct {
-	BigB  P                     `cbor:"bigB"`
+// Round1P2P carries the sender's B = b·G and the proof of knowledge of b.
+type Round1P2P[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]] struct {
+	BigB  G                     `cbor:"bigB"`
 	Proof compiler.NIZKPoKProof `cbor:"proof"`
 }
 
-// Validate performs basic sanity checks on the message.
-func (r1 *Round1P2P[P, B, S]) Validate(receiver *Receiver[P, B, S], _ sharing.ID) error {
-	if r1 == nil || r1.BigB.IsOpIdentity() || !r1.BigB.IsTorsionFree() || len(r1.Proof) == 0 {
-		return ot.ErrValidation.WithMessage("invalid message")
+// Validate checks that senderID, the identity the session runner
+// authenticated, is the receiver's counterparty, that B is a present,
+// non-identity group element and that a proof is present; the proof itself is
+// verified in round 2.
+func (m *Round1P2P[G, S]) Validate(receiver *Receiver[G, S], senderID sharing.ID) error {
+	if m == nil || receiver == nil {
+		return ot.ErrValidation.WithMessage("message and receiver must not be nil")
 	}
-
+	if senderID != receiver.copartyID {
+		return ot.ErrValidation.WithMessage("message from party %d, expected %d", senderID, receiver.copartyID)
+	}
+	if utils.IsNil(m.BigB) || m.BigB.IsOpIdentity() {
+		return ot.ErrValidation.WithMessage("B must not be nil or the identity")
+	}
+	if len(m.Proof) == 0 {
+		return ot.ErrValidation.WithMessage("proof must not be empty")
+	}
 	return nil
 }
 
-// Round2P2P carries the receiver's A values derived from its choices.
-type Round2P2P[P curves.Point[P, B, S], B algebra.FieldElement[B], S algebra.PrimeFieldElement[S]] struct {
-	BigA []P `cbor:"bigA"`
+// Round2P2P carries the receiver's A_i = a_i·G + ω_i·B, one per OT.
+type Round2P2P[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]] struct {
+	BigA []G `cbor:"bigA"`
 }
 
-// Validate checks sizes and non-identity constraints.
-func (r2 *Round2P2P[P, B, S]) Validate(sender *Sender[P, B, S], _ sharing.ID) error {
-	xi, l := sender.suite.Xi(), sender.suite.L()
-	if r2 == nil || len(r2.BigA) != (xi*l) {
-		return ot.ErrValidation.WithMessage("invalid message")
+// Validate checks that senderID is the sender's counterparty and that the
+// message holds exactly L present, non-identity group elements.
+func (m *Round2P2P[G, S]) Validate(sender *Sender[G, S], senderID sharing.ID) error {
+	if m == nil || sender == nil {
+		return ot.ErrValidation.WithMessage("message and sender must not be nil")
 	}
-	for _, a := range r2.BigA {
-		if a.IsOpIdentity() || !a.IsTorsionFree() {
-			return ot.ErrValidation.WithMessage("invalid message")
+	if senderID != sender.copartyID {
+		return ot.ErrValidation.WithMessage("message from party %d, expected %d", senderID, sender.copartyID)
+	}
+	if len(m.BigA) != sender.l {
+		return ot.ErrValidation.WithMessage("message holds %d elements, expected %d", len(m.BigA), sender.l)
+	}
+	for i, a := range m.BigA {
+		if utils.IsNil(a) || a.IsOpIdentity() {
+			return ot.ErrValidation.WithMessage("A_%d must not be nil or the identity", i)
 		}
 	}
-
 	return nil
 }
 
-// Round3P2P carries the sender's masked digest differences.
-type Round3P2P[P curves.Point[P, B, S], B algebra.FieldElement[B], S algebra.PrimeFieldElement[S]] struct {
+// Round3P2P carries the sender's ξ_i = H(H(ρ_{0,i})) ⊕ H(H(ρ_{1,i})), one per OT.
+type Round3P2P[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]] struct {
 	Xi [][]byte `cbor:"xi"`
 }
 
-// Validate checks sizes of Xi payloads.
-func (r3 *Round3P2P[P, B, S]) Validate(receiver *Receiver[P, B, S], _ sharing.ID) error {
-	xi, l, h := receiver.suite.Xi(), receiver.suite.L(), receiver.suite.hashFunc().Size()
-	if r3 == nil || len(r3.Xi) != (xi*l) {
-		return ot.ErrValidation.WithMessage("invalid message")
+// Validate checks that senderID is the receiver's counterparty and that the
+// message holds exactly L digests of DigestSize.
+func (m *Round3P2P[G, S]) Validate(receiver *Receiver[G, S], senderID sharing.ID) error {
+	if m == nil || receiver == nil {
+		return ot.ErrValidation.WithMessage("message and receiver must not be nil")
 	}
-	for _, x := range r3.Xi {
-		if len(x) != h {
-			return ot.ErrValidation.WithMessage("invalid message")
-		}
+	if senderID != receiver.copartyID {
+		return ot.ErrValidation.WithMessage("message from party %d, expected %d", senderID, receiver.copartyID)
 	}
-
+	if err := validateDigests(m.Xi, receiver.l, "xi"); err != nil {
+		return errs.Wrap(err).WithMessage("invalid round 3 message")
+	}
 	return nil
 }
 
-// Round4P2P carries receiver-chosen digests.
-type Round4P2P[P curves.Point[P, B, S], B algebra.FieldElement[B], S algebra.PrimeFieldElement[S]] struct {
+// Round4P2P carries the receiver's ρ'_i = H(H(ρ_{ω_i,i})) ⊕ ω_i·ξ_i, one per OT.
+type Round4P2P[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]] struct {
 	RhoPrime [][]byte `cbor:"rhoPrime"`
 }
 
-// Validate checks sizes of rhoPrime payloads.
-func (r4 *Round4P2P[P, B, S]) Validate(sender *Sender[P, B, S], _ sharing.ID) error {
-	xi, l, h := sender.suite.Xi(), sender.suite.L(), sender.suite.hashFunc().Size()
-	if r4 == nil || len(r4.RhoPrime) != (xi*l) {
-		return ot.ErrValidation.WithMessage("invalid message")
+// Validate checks that senderID is the sender's counterparty and that the
+// message holds exactly L digests of DigestSize.
+func (m *Round4P2P[G, S]) Validate(sender *Sender[G, S], senderID sharing.ID) error {
+	if m == nil || sender == nil {
+		return ot.ErrValidation.WithMessage("message and sender must not be nil")
 	}
-	for _, x := range r4.RhoPrime {
-		if len(x) != h {
-			return ot.ErrValidation.WithMessage("invalid message")
-		}
+	if senderID != sender.copartyID {
+		return ot.ErrValidation.WithMessage("message from party %d, expected %d", senderID, sender.copartyID)
 	}
-
+	if err := validateDigests(m.RhoPrime, sender.l, "rho'"); err != nil {
+		return errs.Wrap(err).WithMessage("invalid round 4 message")
+	}
 	return nil
 }
 
-// Round5P2P carries sender openings of rho digests.
-type Round5P2P[P curves.Point[P, B, S], B algebra.FieldElement[B], S algebra.PrimeFieldElement[S]] struct {
-	Rho0Digest [][]byte `cbor:"rho0Digest"`
-	Rho1Digest [][]byte `cbor:"rho1Digest"`
+// Round5P2P carries the sender's openings H(ρ_{0,i}) and H(ρ_{1,i}), one pair
+// per OT.
+type Round5P2P[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]] struct {
+	Digest0 [][]byte `cbor:"digest0"`
+	Digest1 [][]byte `cbor:"digest1"`
 }
 
-// Validate checks payload sizes for both digest slices.
-func (r5 *Round5P2P[P, B, S]) Validate(receiver *Receiver[P, B, S], _ sharing.ID) error {
-	xi, l, h := receiver.suite.Xi(), receiver.suite.L(), receiver.suite.hashFunc().Size()
-	if r5 == nil || len(r5.Rho0Digest) != (xi*l) || len(r5.Rho1Digest) != (xi*l) {
-		return ot.ErrValidation.WithMessage("invalid message")
+// Validate checks that senderID is the receiver's counterparty and that both
+// lists hold exactly L digests of DigestSize.
+func (m *Round5P2P[G, S]) Validate(receiver *Receiver[G, S], senderID sharing.ID) error {
+	if m == nil || receiver == nil {
+		return ot.ErrValidation.WithMessage("message and receiver must not be nil")
 	}
-	for i := range xi * l {
-		if len(r5.Rho0Digest[i]) != h || len(r5.Rho1Digest[i]) != h {
-			return ot.ErrValidation.WithMessage("invalid message")
-		}
+	if senderID != receiver.copartyID {
+		return ot.ErrValidation.WithMessage("message from party %d, expected %d", senderID, receiver.copartyID)
 	}
-
+	if err := validateDigests(m.Digest0, receiver.l, "digest0"); err != nil {
+		return errs.Wrap(err).WithMessage("invalid round 5 message")
+	}
+	if err := validateDigests(m.Digest1, receiver.l, "digest1"); err != nil {
+		return errs.Wrap(err).WithMessage("invalid round 5 message")
+	}
 	return nil
 }

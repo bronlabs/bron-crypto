@@ -5,7 +5,6 @@ import (
 
 	"github.com/bronlabs/errs-go/errs"
 
-	"github.com/bronlabs/bron-crypto/pkg/base"
 	"github.com/bronlabs/bron-crypto/pkg/base/algebra"
 	"github.com/bronlabs/bron-crypto/pkg/base/curves"
 	"github.com/bronlabs/bron-crypto/pkg/commitments/hashcom"
@@ -147,7 +146,11 @@ func newParticipant[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S a
 		return nil, errs.Wrap(err).WithMessage("cannot create Fiat-Shamir compiler for BlumMod protocol")
 	}
 
-	params, err := cggmp21.NewParameters(curve, base.IFCKeyLength)
+	paillierKeyLen, err := cggmp21.PaillierKeyLength(curve)
+	if err != nil {
+		return nil, errs.Wrap(err).WithMessage("cannot determine Paillier key length")
+	}
+	params, err := cggmp21.NewParameters(curve, paillierKeyLen)
 	if err != nil {
 		return nil, errs.Wrap(err).WithMessage("cannot create CGGMP21 parameters")
 	}

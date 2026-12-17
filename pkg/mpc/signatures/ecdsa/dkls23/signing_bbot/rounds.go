@@ -175,11 +175,10 @@ func (c *Cosigner[P, B, S]) Round4(r3b network.RoundMessages[*Round3Broadcast[P,
 		bIn, _ := r3b.Get(id)
 		uIn, _ := r3u.Get(id)
 
+		// A failed rVOLE check is attributed to the counterparty by the rVOLE
+		// itself; the tag survives the wrap.
 		d, err := c.state.bobMul[id].Round4(uIn.MulR3)
 		if err != nil {
-			if errs.Is(err, base.ErrAbort) {
-				return nil, errs.Wrap(err).WithTag(base.IdentifiableAbortPartyIDTag, id).WithMessage("cannot run Bob mul round4")
-			}
 			return nil, errs.Wrap(err).WithMessage("cannot run Bob mul round4")
 		}
 		c.state.pk[id] = bIn.Pk

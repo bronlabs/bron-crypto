@@ -32,7 +32,7 @@ func TestRunnerHappyPath_K256_2P(t *testing.T) {
 	shareholders := sharing.NewOrdinalShareholderSet(3)
 	accessStructure, err := threshold.NewThresholdAccessStructure(2, shareholders)
 	require.NoError(t, err)
-	shards, publicKey, err := trusted_dealer.DealRandom(curve, accessStructure, 1024, prng)
+	shards, publicKey, err := trusted_dealer.DealRandom(curve, accessStructure, 1280, prng)
 	require.NoError(t, err)
 
 	primaryID := sharing.ID(1)

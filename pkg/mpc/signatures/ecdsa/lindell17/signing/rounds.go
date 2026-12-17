@@ -9,16 +9,22 @@ import (
 	"github.com/bronlabs/bron-crypto/pkg/base"
 	"github.com/bronlabs/bron-crypto/pkg/base/algebra"
 	"github.com/bronlabs/bron-crypto/pkg/base/curves"
+	"github.com/bronlabs/bron-crypto/pkg/base/nt/num"
 	"github.com/bronlabs/bron-crypto/pkg/commitments"
+	"github.com/bronlabs/bron-crypto/pkg/encryption/paillier"
+	"github.com/bronlabs/bron-crypto/pkg/mpc/session"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing"
 	schnorrpok "github.com/bronlabs/bron-crypto/pkg/proofs/dlog/schnorr"
+	"github.com/bronlabs/bron-crypto/pkg/proofs/lindellsegev26/paillierecdsa"
 	"github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compiler"
 	"github.com/bronlabs/bron-crypto/pkg/signatures/ecdsa"
 )
 
 const (
-	transcriptDLogSLabel = "Lindell2017SignDLogS-"
-	proverLabel          = "Lindell2017SignProver-"
+	transcriptDLogSLabel      = "Lindell2017SignDLogS-"
+	proverLabel               = "Lindell2017SignProver-"
+	partialSignatureLabel     = "BRON_CRYPTO_LINDELL17_SIGN_PARTIAL_SIGNATURE-"
+	partialSignatureRoleLabel = "BRON_CRYPTO_LINDELL17_SIGN_PARTIAL_SIGNATURE_ROLES-"
 )
 
 // Round1 executes the primary cosigner's first round.
@@ -43,7 +49,7 @@ func (pc *PrimaryCosigner[P, B, S]) Round1() (r1out *Round1OutputP2P[P, B, S], e
 	commitmentMessage := bigR1CommitmentMessage(pc.state.bigR1, pc.state.bigR1Proof)
 	bigR1Commitment, bigR1Opening, err := commitments.Commit(pc.commitmentKey, commitmentMessage, pc.prng)
 	if err != nil {
-		return nil, ErrFailed.WithMessage("cannot commit to R")
+		return nil, errs.Wrap(err).WithMessage("cannot commit to R1")
 	}
 
 	pc.state.bigR1Opening = bigR1Opening
@@ -99,6 +105,7 @@ func (pc *PrimaryCosigner[P, B, S]) Round3(r2out *Round2OutputP2P[P, B, S]) (r3o
 		return nil, errs.Wrap(err).WithTag(base.IdentifiableAbortPartyIDTag, pc.secondarySharingID).WithMessage("cannot verify R2 dlog proof")
 	}
 
+	pc.state.bigR2 = r2out.BigR2
 	pc.state.bigR = r2out.BigR2.ScalarMul(pc.state.k1)
 	rx, err := pc.state.bigR.AffineX()
 	if err != nil {
@@ -146,8 +153,6 @@ func (sc *SecondaryCosigner[P, B, S]) Round4(r3out *Round3OutputP2P[P, B, S], me
 		return nil, errs.Wrap(err).WithMessage("could not convert bigR x-coordinate to scalar")
 	}
 
-	k2 := sc.state.k2
-
 	paillierPublicKey, exists := sc.shard.PaillierPublicKeys().Get(sc.primarySharingID)
 	if !exists || paillierPublicKey == nil {
 		return nil, ErrMissing.WithMessage("couldn't get primary paillier public key")
@@ -156,12 +161,9 @@ func (sc *SecondaryCosigner[P, B, S]) Round4(r3out *Round3OutputP2P[P, B, S], me
 	if !exists || len(encryptedPrimaryShares) == 0 {
 		return nil, ErrMissing.WithMessage("couldn't get primary encrypted signing key share")
 	}
-	primaryReconstructionCoefficients, err := sc.shard.MSP().ReconstructionCoefficients(
-		sc.primarySharingID,
-		sc.signingQuorum.Shareholders().List()...,
-	)
+	scaledKeyCiphertext, err := scaledKeyCiphertext(&sc.Cosigner, sc.primarySharingID, paillierPublicKey, encryptedPrimaryShares, r)
 	if err != nil {
-		return nil, errs.Wrap(err).WithMessage("cannot derive primary reconstruction coefficients")
+		return nil, errs.Wrap(err).WithMessage("cannot form the scaled key ciphertext")
 	}
 
 	mPrime, err := MessageToScalar(sc.suite, message)
@@ -169,29 +171,47 @@ func (sc *SecondaryCosigner[P, B, S]) Round4(r3out *Round3OutputP2P[P, B, S], me
 		return nil, errs.Wrap(err).WithMessage("cannot get scalar from message")
 	}
 
-	// Modulo q, c3 encrypts k2^(-1)(m' + r * (x1 + x2)). The primary
-	// contribution is converted component-wise under encryption; the secondary
-	// contribution and its complementary primary zero share refresh the two
-	// effective additive shares for this signing session.
-	c3, err := CalcC3(
-		k2,
-		mPrime,
-		r,
-		sc.refreshedAdditiveShare,
-		sc.zeroShare.Neg(),
-		sc.suite.Curve().Order(),
-		paillierPublicKey,
-		encryptedPrimaryShares,
-		primaryReconstructionCoefficients,
-		sc.prng,
-	)
+	// c encrypts k2⁻¹·m' + k2⁻¹·x2·r + ρ·q + k2⁻¹·r·x1, which reduces modulo
+	// q to k2⁻¹(m' + r(x1 + x2)); x1 enters through the scaled key
+	// ciphertext and ρ masks the integer carry. The proof shows exactly this
+	// form to the primary.
+	k2Inv, err := sc.state.k2.TryInv()
 	if err != nil {
-		return nil, errs.Wrap(err).WithMessage("cannot calculate c3")
+		return nil, errs.Wrap(err).WithMessage("cannot invert k2")
+	}
+	mask, err := num.N().Random(num.N().Zero(), sc.partialSignatureProtocol.MaskBound().Abs(), sc.prng)
+	if err != nil {
+		return nil, errs.Wrap(err).WithMessage("cannot sample the masking value")
+	}
+	nonce, err := paillierPublicKey.SampleNonce(sc.prng)
+	if err != nil {
+		return nil, errs.Wrap(err).WithMessage("cannot sample the Paillier nonce")
+	}
+	witness, err := paillierecdsa.NewWitness(k2Inv, k2Inv.Mul(sc.additiveShare), mask, nonce)
+	if err != nil {
+		return nil, errs.Wrap(err).WithMessage("cannot form the partial-signature witness")
+	}
+	c3, err := paillierecdsa.EncryptPartialSignature(paillierPublicKey, scaledKeyCiphertext, mPrime, r, witness)
+	if err != nil {
+		return nil, errs.Wrap(err).WithMessage("cannot encrypt the partial signature")
+	}
+	statement, err := paillierecdsa.NewStatement(paillierPublicKey, scaledKeyCiphertext, c3, sc.suite.Curve().ScalarBaseMul(sc.additiveShare), mPrime, r, sc.state.bigR2)
+	if err != nil {
+		return nil, errs.Wrap(err).WithMessage("cannot form the partial-signature statement")
+	}
+	prover, err := sc.partialSignatureScheme.NewProver(partialSignatureContext(&sc.Cosigner, sc.SharingID(), sc.primarySharingID))
+	if err != nil {
+		return nil, errs.Wrap(err).WithMessage("cannot create the partial-signature prover")
+	}
+	proof, err := prover.Prove(statement, witness)
+	if err != nil {
+		return nil, errs.Wrap(err).WithMessage("cannot prove the partial signature")
 	}
 
 	sc.round += 2
 	return &Round4OutputP2P[P, B, S]{
-		C3: c3,
+		C3:    c3,
+		Proof: proof,
 	}, nil
 }
 
@@ -203,6 +223,12 @@ func (pc *PrimaryCosigner[P, B, S]) Round5(r4out *Round4OutputP2P[P, B, S], mess
 	}
 	if err := r4out.Validate(&pc.Cosigner, pc.secondarySharingID); err != nil {
 		return nil, errs.Wrap(err).WithTag(base.IdentifiableAbortPartyIDTag, pc.secondarySharingID).WithMessage("invalid round 4 output")
+	}
+
+	// Verify that c3 is well formed before decrypting it, so that the
+	// decision to abort never depends on the secret key or the nonce share.
+	if err := pc.verifyPartialSignature(r4out, message); err != nil {
+		return nil, errs.Wrap(err).WithTag(base.IdentifiableAbortPartyIDTag, pc.secondarySharingID).WithMessage("cannot verify the partial-signature proof")
 	}
 	sPrimePlaintext, err := pc.shard.PaillierSecretKey().Decrypt(r4out.C3)
 	if err != nil {
@@ -247,6 +273,99 @@ func (pc *PrimaryCosigner[P, B, S]) Round5(r4out *Round4OutputP2P[P, B, S], mess
 	}
 	pc.round += 2
 	return signature, nil
+}
+
+// verifyPartialSignature rebuilds the statement of the partial-signature
+// proof from the primary's own material and the public shares, and verifies
+// the secondary's proof against it.
+func (pc *PrimaryCosigner[P, B, S]) verifyPartialSignature(r4out *Round4OutputP2P[P, B, S], message []byte) error {
+	publicKey := pc.shard.PaillierSecretKey().Public()
+	scaledKeyCiphertext, err := scaledKeyCiphertext(&pc.Cosigner, pc.SharingID(), publicKey, pc.shard.EncryptedShare(), pc.state.r)
+	if err != nil {
+		return errs.Wrap(err).WithMessage("cannot form the scaled key ciphertext")
+	}
+	sharePoint, err := additivePublicShare(&pc.Cosigner, pc.secondarySharingID)
+	if err != nil {
+		return errs.Wrap(err).WithMessage("cannot form the secondary's additive public share")
+	}
+	mPrime, err := MessageToScalar(pc.suite, message)
+	if err != nil {
+		return errs.Wrap(err).WithMessage("cannot get scalar from message")
+	}
+	statement, err := paillierecdsa.NewStatement(publicKey, scaledKeyCiphertext, r4out.C3, sharePoint, mPrime, pc.state.r, pc.state.bigR2)
+	if err != nil {
+		return errs.Wrap(err).WithMessage("cannot form the partial-signature statement")
+	}
+	verifier, err := pc.partialSignatureScheme.NewVerifier(partialSignatureContext(&pc.Cosigner, pc.secondarySharingID, pc.SharingID()))
+	if err != nil {
+		return errs.Wrap(err).WithMessage("cannot create the partial-signature verifier")
+	}
+	if err := verifier.Verify(statement, r4out.Proof); err != nil {
+		return errs.Wrap(err).WithMessage("partial-signature proof rejected")
+	}
+	return nil
+}
+
+// scaledKeyCiphertext forms c'_key = ⊕_i (r·λ_i mod q) ⊙ c_i from the
+// primary's encrypted share components and its reconstruction coefficients
+// λ_i for this quorum. Its plaintext is r·x1 with x1 the primary's additive
+// share, and lies below lindell17.KeyBound. Both parties compute it from
+// the material in their shards.
+func scaledKeyCiphertext[
+	P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S],
+](c *Cosigner[P, B, S], primaryID sharing.ID, publicKey *paillier.PublicKey, encryptedPrimaryShares []*paillier.Ciphertext, r S) (*paillier.Ciphertext, error) {
+	coefficients, err := c.shard.MSP().ReconstructionCoefficients(primaryID, c.signingQuorum.Shareholders().List()...)
+	if err != nil {
+		return nil, errs.Wrap(err).WithMessage("cannot derive the primary's reconstruction coefficients")
+	}
+	if len(coefficients) != len(encryptedPrimaryShares) {
+		return nil, ErrInvalidArgument.WithMessage("the primary has %d encrypted components but %d reconstruction coefficients", len(encryptedPrimaryShares), len(coefficients))
+	}
+	scaled := make([]S, len(coefficients))
+	for i, coefficient := range coefficients {
+		scaled[i] = r.Mul(coefficient)
+	}
+	out, err := paillierecdsa.CombineCiphertexts(publicKey, encryptedPrimaryShares, scaled)
+	if err != nil {
+		return nil, errs.Wrap(err).WithMessage("cannot combine the encrypted components")
+	}
+	return out, nil
+}
+
+// additivePublicShare computes Q2 = Σ_i λ_i·Q_{2,i}, the public point of the
+// secondary's additive share for this quorum, from the lifted public share
+// in the base shard.
+func additivePublicShare[
+	P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S],
+](c *Cosigner[P, B, S], secondaryID sharing.ID) (P, error) {
+	publicShare, ok := c.shard.PublicKeyShares().Get(secondaryID)
+	if !ok || publicShare == nil {
+		return *new(P), ErrMissing.WithMessage("missing public share for participant %d", secondaryID)
+	}
+	coefficients, err := c.shard.MSP().ReconstructionCoefficients(secondaryID, c.signingQuorum.Shareholders().List()...)
+	if err != nil {
+		return *new(P), errs.Wrap(err).WithMessage("cannot derive the secondary's reconstruction coefficients")
+	}
+	points := publicShare.Value()
+	if len(coefficients) != len(points) {
+		return *new(P), ErrInvalidArgument.WithMessage("the secondary has %d public components but %d reconstruction coefficients", len(points), len(coefficients))
+	}
+	out := c.suite.Curve().OpIdentity()
+	for i, coefficient := range coefficients {
+		out = out.Add(points[i].ScalarMul(coefficient))
+	}
+	return out, nil
+}
+
+// partialSignatureContext derives the session context of the
+// partial-signature proof, bound to the prover and verifier identities.
+func partialSignatureContext[
+	P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S],
+](c *Cosigner[P, B, S], proverID, verifierID sharing.ID) *session.Context {
+	proofCtx := c.ctx.Clone()
+	proofCtx.Transcript().AppendBytes(partialSignatureLabel, binary.BigEndian.AppendUint64(nil, uint64(proverID)))
+	proofCtx.Transcript().AppendBytes(partialSignatureRoleLabel, binary.BigEndian.AppendUint64(nil, uint64(verifierID)))
+	return proofCtx
 }
 
 func dlogProve[

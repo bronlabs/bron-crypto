@@ -20,23 +20,17 @@ import (
 	"github.com/bronlabs/bron-crypto/pkg/mpc/sharing/vss/feldman"
 	"github.com/bronlabs/bron-crypto/pkg/mpc/signatures/ecdsa/dkls23"
 	"github.com/bronlabs/bron-crypto/pkg/network"
-	"github.com/bronlabs/bron-crypto/pkg/ot/base/ecbbot"
-	"github.com/bronlabs/bron-crypto/pkg/ot/base/vsot"
+	"github.com/bronlabs/bron-crypto/pkg/ot"
+	"github.com/bronlabs/bron-crypto/pkg/ot/base/mrr21"
 	"github.com/bronlabs/bron-crypto/pkg/ot/extension/softspoken"
 	"github.com/bronlabs/bron-crypto/pkg/signatures/ecdsa"
 )
 
 const (
-	baseOtMessageLength = 32
-
-	transcriptLabel      = "BRON_CRYPTO_TECDSA_DKLS23_ECBBOT_SOFTSPOKEN-"
-	mulLabel             = "BRON_CRYPTO_TECDSA_DKLS23_ECBBOT_SOFTSPOKEN_MUL-"
-	ckLabel              = "BRON_CRYPTO_TECDSA_DKLS23_ECBBOT_SOFTSPOKEN_CK-"
-	otRandomizerLabel    = "BRON_CRYPTO_TECDSA_DKLS23_ECBBOT_SOFTSPOKEN_OT_RANDOMIZER-"
-	otRandomizerSender   = "BRON_CRYPTO_TECDSA_DKLS23_ECBBOT_SOFTSPOKEN_OT_RANDOMIZER_SENDER-"
-	otRandomizerReceiver = "BRON_CRYPTO_TECDSA_DKLS23_ECBBOT_SOFTSPOKEN_OT_RANDOMIZER_RECEIVER-"
-	otRandomizerKey      = "BRON_CRYPTO_TECDSA_DKLS23_ECBBOT_SOFTSPOKEN_OT_RANDOMIZER_KEY-"
-	ecbbotLabel          = "BRON_CRYPTO_TECDSA_DKLS23_ECBBOT_SOFTSPOKEN_BASE_OT-"
+	transcriptLabel = "BRON_CRYPTO_TECDSA_DKLS23_ECBBOT_SOFTSPOKEN-"
+	mulLabel        = "BRON_CRYPTO_TECDSA_DKLS23_ECBBOT_SOFTSPOKEN_MUL-"
+	ckLabel         = "BRON_CRYPTO_TECDSA_DKLS23_ECBBOT_SOFTSPOKEN_CK-"
+	ecbbotLabel     = "BRON_CRYPTO_TECDSA_DKLS23_ECBBOT_SOFTSPOKEN_BASE_OT-"
 )
 
 // Cosigner represents a signing participant.
@@ -47,8 +41,8 @@ type Cosigner[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra
 	sharingScheme *feldman.Scheme[P, S]
 	prng          io.Reader
 
-	baseOtSenders   map[sharing.ID]*ecbbot.Sender[P, S]
-	baseOtReceivers map[sharing.ID]*ecbbot.Receiver[P, S]
+	baseOtSenders   map[sharing.ID]*mrr21.Sender[P, S]
+	baseOtReceivers map[sharing.ID]*mrr21.Receiver[P, S]
 	aliceMul        map[sharing.ID]*rvole_softspoken.Alice[P, B, S]
 	bobMul          map[sharing.ID]*rvole_softspoken.Bob[P, B, S]
 
@@ -57,8 +51,8 @@ type Cosigner[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra
 
 // State tracks per-round signing state.
 type State[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]] struct {
-	baseOtReceiverOutputs map[sharing.ID]*vsot.ReceiverOutput
-	baseOtSenderOutputs   map[sharing.ID]*vsot.SenderOutput
+	baseOtReceiverOutputs map[sharing.ID]*ot.ReceiverOutput
+	baseOtSenderOutputs   map[sharing.ID]*ot.SenderOutput
 
 	round          network.Round
 	ck             *hashcom.CommitmentKey
@@ -104,12 +98,11 @@ func NewCosigner[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S alge
 	sid := ctx.SessionID()
 	ctx.Transcript().AppendDomainSeparator(fmt.Sprintf("%s%s", transcriptLabel, hex.EncodeToString(sid[:])))
 
-	otSuite, err := ecbbot.NewSuite(softspoken.Kappa, 1, suite.Curve())
-	if err != nil {
-		return nil, errs.Wrap(err).WithMessage("error creating vsot suite for participant")
-	}
-	otSenders := make(map[sharing.ID]*ecbbot.Sender[P, S])
-	otReceivers := make(map[sharing.ID]*ecbbot.Receiver[P, S])
+	// κ base OTs per pair seed the extension, with the roles reversed: this
+	// party is the base-OT sender where it is Bob of the rVOLE and the base-OT
+	// receiver where it is Alice.
+	otSenders := make(map[sharing.ID]*mrr21.Sender[P, S])
+	otReceivers := make(map[sharing.ID]*mrr21.Receiver[P, S])
 	sharingID := shard.Share().ID()
 	for id := range ctx.OtherPartiesOrdered() {
 		otCtx, err := ctx.SubContext(hashset.NewComparable(ctx.HolderID(), id).Freeze())
@@ -117,9 +110,9 @@ func NewCosigner[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S alge
 			return nil, errs.Wrap(err).WithMessage("error creating subcontext")
 		}
 		otCtx.Transcript().AppendBytes(ecbbotLabel, binary.LittleEndian.AppendUint64(nil, uint64(sharingID)), binary.LittleEndian.AppendUint64(nil, uint64(id)))
-		otSender, err := ecbbot.NewSender(otCtx, otSuite, prng)
+		otSender, err := mrr21.NewSender[P, S](otCtx, suite.Curve(), softspoken.Kappa, prng)
 		if err != nil {
-			return nil, errs.Wrap(err).WithMessage("error creating bbot sender")
+			return nil, errs.Wrap(err).WithMessage("error creating base OT sender")
 		}
 
 		otCtx, err = ctx.SubContext(hashset.NewComparable(ctx.HolderID(), id).Freeze())
@@ -127,7 +120,7 @@ func NewCosigner[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S alge
 			return nil, errs.Wrap(err).WithMessage("error creating subcontext")
 		}
 		otCtx.Transcript().AppendBytes(ecbbotLabel, binary.LittleEndian.AppendUint64(nil, uint64(id)), binary.LittleEndian.AppendUint64(nil, uint64(sharingID)))
-		otReceiver, err := ecbbot.NewReceiver(otCtx, otSuite, prng)
+		otReceiver, err := mrr21.NewReceiver[P, S](otCtx, suite.Curve(), softspoken.Kappa, prng)
 		if err != nil {
 			return nil, errs.Wrap(err).WithMessage("error creating bbot receiver")
 		}
@@ -149,8 +142,8 @@ func NewCosigner[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S alge
 		bobMul:          make(map[sharing.ID]*rvole_softspoken.Bob[P, B, S]),
 		//nolint:exhaustruct // lazy initialisation
 		state: State[P, B, S]{
-			baseOtReceiverOutputs: make(map[sharing.ID]*vsot.ReceiverOutput),
-			baseOtSenderOutputs:   make(map[sharing.ID]*vsot.SenderOutput),
+			baseOtReceiverOutputs: make(map[sharing.ID]*ot.ReceiverOutput),
+			baseOtSenderOutputs:   make(map[sharing.ID]*ot.SenderOutput),
 			round:                 1,
 		},
 	}

@@ -2,9 +2,11 @@ package ecdsa_test
 
 import (
 	"crypto"
+	nativeEcdsa "crypto/ecdsa"
 	"crypto/sha256"
 	"crypto/sha3"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"strings"
 	"testing"
@@ -13,9 +15,12 @@ import (
 
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/k256"
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/p256"
+	"github.com/bronlabs/bron-crypto/pkg/base/curves/p521"
 	"github.com/bronlabs/bron-crypto/pkg/base/prng/pcg"
 	"github.com/bronlabs/bron-crypto/pkg/signatures"
 	"github.com/bronlabs/bron-crypto/pkg/signatures/ecdsa"
+
+	_ "embed"
 )
 
 func Test_HappyPath(t *testing.T) {
@@ -251,6 +256,90 @@ func Test_RFC6979(t *testing.T) {
 
 		require.Equal(t, v.r, strings.ToUpper(hex.EncodeToString(signature.R().Bytes())))
 		require.Equal(t, v.s, strings.ToUpper(hex.EncodeToString(signature.S().Bytes())))
+	}
+}
+
+type rfc6979TestVectors struct {
+	Curve      string `json:"curve"`
+	PrivateKey string `json:"privateKey"`
+	PublicKey  struct {
+		X string `json:"x"`
+		Y string `json:"y"`
+	} `json:"publicKey"`
+	Vectors []struct {
+		Message string `json:"message"`
+		Hash    string `json:"hash"`
+		R       string `json:"r"`
+		S       string `json:"s"`
+	} `json:"vectors"`
+}
+
+//go:embed testvectors/rfc6979_p521.json
+var rfc6979P521TestVectorsJson string
+
+var rfc6979Hashes = map[string]crypto.Hash{
+	"SHA-1":   crypto.SHA1,
+	"SHA-224": crypto.SHA224,
+	"SHA-256": crypto.SHA256,
+	"SHA-384": crypto.SHA384,
+	"SHA-512": crypto.SHA512,
+}
+
+// Test_RFC6979_P521 checks the vectors of RFC 6979, Appendix A.2.7 (ECDSA,
+// 521 Bits (Prime Field)), stored as 66-byte big-endian hex.
+func Test_RFC6979_P521(t *testing.T) {
+	t.Parallel()
+
+	var testVectors rfc6979TestVectors
+	require.NoError(t, json.Unmarshal([]byte(rfc6979P521TestVectorsJson), &testVectors))
+	require.Equal(t, "P-521", testVectors.Curve)
+
+	curve := p521.NewCurve()
+	skBytes, err := hex.DecodeString(testVectors.PrivateKey)
+	require.NoError(t, err)
+	skValue, err := curve.ScalarField().FromBytes(skBytes)
+	require.NoError(t, err)
+	pkValue := curve.ScalarBaseMul(skValue)
+	ux, err := pkValue.AffineX()
+	require.NoError(t, err)
+	uy, err := pkValue.AffineY()
+	require.NoError(t, err)
+	require.Equal(t, testVectors.PublicKey.X, hex.EncodeToString(ux.Bytes()))
+	require.Equal(t, testVectors.PublicKey.Y, hex.EncodeToString(uy.Bytes()))
+
+	publicKey, err := ecdsa.NewPublicKey(pkValue)
+	require.NoError(t, err)
+	secretKey, err := ecdsa.NewPrivateKey(skValue, publicKey)
+	require.NoError(t, err)
+	nativePublicKey, err := publicKey.ToElliptic()
+	require.NoError(t, err)
+
+	for _, v := range testVectors.Vectors {
+		t.Run(v.Hash+"/"+v.Message, func(t *testing.T) {
+			t.Parallel()
+
+			hashId, ok := rfc6979Hashes[v.Hash]
+			require.True(t, ok, "unknown hash %q", v.Hash)
+			suite, err := ecdsa.NewDeterministicSuite(curve, hashId)
+			require.NoError(t, err)
+			signer, err := ecdsa.NewSigner(suite, secretKey, nil)
+			require.NoError(t, err)
+			signature, err := signer.Sign([]byte(v.Message))
+			require.NoError(t, err)
+
+			require.Equal(t, v.R, hex.EncodeToString(signature.R().Bytes()))
+			require.Equal(t, v.S, hex.EncodeToString(signature.S().Bytes()))
+
+			verifier, err := ecdsa.NewVerifier(suite)
+			require.NoError(t, err)
+			require.NoError(t, verifier.Verify(signature, publicKey, []byte(v.Message)))
+
+			// The signature must also verify with the standard library's P-521.
+			digest := hashId.New()
+			digest.Write([]byte(v.Message))
+			nativeR, nativeS := signature.ToElliptic()
+			require.True(t, nativeEcdsa.Verify(nativePublicKey, digest.Sum(nil), nativeR, nativeS))
+		})
 	}
 }
 

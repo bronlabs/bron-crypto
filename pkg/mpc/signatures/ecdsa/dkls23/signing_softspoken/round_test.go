@@ -15,6 +15,7 @@ import (
 	"github.com/bronlabs/bron-crypto/pkg/base/curves"
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/k256"
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/p256"
+	"github.com/bronlabs/bron-crypto/pkg/base/curves/p521"
 	"github.com/bronlabs/bron-crypto/pkg/base/datastructures/hashmap"
 	"github.com/bronlabs/bron-crypto/pkg/base/datastructures/hashset"
 	"github.com/bronlabs/bron-crypto/pkg/base/prng/pcg"
@@ -66,6 +67,21 @@ func Test_HappyPath(t *testing.T) {
 					})
 				})
 			}
+		})
+	}
+}
+
+// Test_HappyPath_P521 runs the threshold access structure only: a P-521 signing
+// takes several times longer than a 256-bit one (xi = 768 OTs per row).
+func Test_HappyPath_P521(t *testing.T) {
+	t.Parallel()
+
+	for hashFuncName, hashFunc := range TestHashFuncs {
+		t.Run(hashFuncName, func(t *testing.T) {
+			t.Parallel()
+			suite, err := ecdsa.NewSuite(p521.NewCurve(), hashFunc)
+			require.NoError(t, err)
+			testHappyPath(t, suite, TestAccessStructures["threshold"])
 		})
 	}
 }
