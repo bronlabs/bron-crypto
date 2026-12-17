@@ -28,10 +28,15 @@ type Delivery interface {
 }
 
 // maxReceiveBufferSize caps the number of undelivered messages the router will
-// buffer across all correlation IDs. It bounds memory usage when peers (or a
+// buffer for one sender. It bounds memory usage when peers (or a
 // compromised transport) inject messages with unexpected correlation IDs or
 // sender identities.
 const maxReceiveBufferSize = 10000
+
+const (
+	defaultMaxBufferedBytesPerSender = 16 << 20
+	maxCorrelationIDLength           = 256
+)
 
 // namespaceSeparator joins Namespaced prefixes with correlation IDs on the
 // wire. Protocol correlation IDs must not contain it.
@@ -53,20 +58,64 @@ type Router struct {
 	prefix string
 }
 
+// RouterOption configures a Router.
+type RouterOption func(*routerCore)
+
+// WithMaxBufferedBytesPerSender bounds the payload and correlation-ID bytes the
+// router keeps undelivered for one sender. A message that would take its
+// sender past the bound fails the router with ErrReceiveBufferFull. The bound
+// must be positive; NewRouter panics otherwise.
+func WithMaxBufferedBytesPerSender(n int) RouterOption {
+	return func(c *routerCore) {
+		if n <= 0 {
+			panic(ErrInvalidArgument.WithMessage("max buffered bytes per sender must be positive, got %d", n))
+		}
+		c.maxSenderBytes = n
+	}
+}
+
+// BufferAccountant lets several routers share one budget for the bytes they
+// keep undelivered. Reserve is called before a message is buffered; an error
+// refuses it and fails the router with that error as is. A shared budget cannot
+// tell which party exhausted it, so a refusal should not carry an
+// identifiable-abort tag. Release returns bytes of an earlier Reserve once they
+// are delivered or the router is closed. Both are called with the router's lock
+// held and must not call into any Router.
+type BufferAccountant interface {
+	Reserve(from sharing.ID, n int) error
+	Release(from sharing.ID, n int)
+}
+
+// WithBufferAccountant charges every buffered message to the given accountant
+// in addition to the router's own per-sender bound.
+func WithBufferAccountant(accountant BufferAccountant) RouterOption {
+	return func(c *routerCore) {
+		c.accountant = accountant
+	}
+}
+
 // NewRouter wraps a Delivery with buffering and correlation-aware routing.
-func NewRouter(delivery Delivery) *Router {
+func NewRouter(delivery Delivery, opts ...RouterOption) *Router {
+	core := &routerCore{
+		delivery:       delivery,
+		quorumSet:      hashset.NewComparable(delivery.Quorum()...).Freeze(),
+		maxSenderBytes: defaultMaxBufferedBytesPerSender,
+		accountant:     nil,
+		mu:             sync.Mutex{},
+		boxes:          make(map[string]*mailbox),
+		senderCount:    make(map[sharing.ID]int),
+		senderBytes:    make(map[sharing.ID]int),
+		started:        false,
+		stop:           nil,
+		fatal:          nil,
+		failed:         make(chan struct{}),
+	}
+	for _, opt := range opts {
+		opt(core)
+	}
+
 	return &Router{
-		core: &routerCore{
-			delivery:  delivery,
-			quorumSet: hashset.NewComparable(delivery.Quorum()...).Freeze(),
-			mu:        sync.Mutex{},
-			boxes:     make(map[string]*mailbox),
-			buffered:  0,
-			started:   false,
-			stop:      nil,
-			fatal:     nil,
-			failed:    make(chan struct{}),
-		},
+		core:   core,
 		prefix: "",
 	}
 }
@@ -86,6 +135,10 @@ func (r *Router) Namespaced(namespace string) *Router {
 
 // SendTo serialises and sends messages to the given recipients under a correlation identifier.
 func (r *Router) SendTo(ctx context.Context, correlationID string, messages map[sharing.ID][]byte) error {
+	if len(r.prefix)+len(correlationID) > maxCorrelationIDLength {
+		return ErrInvalidArgument.WithMessage("correlation ID %q exceeds %d bytes", r.prefix+correlationID, maxCorrelationIDLength)
+	}
+
 	for id, payload := range messages {
 		//nolint:exhaustruct // From is optional
 		message := routerMessage{
@@ -134,16 +187,19 @@ func (r *Router) Close() {
 
 // routerCore is the state shared by all namespaced views of one router.
 type routerCore struct {
-	delivery  Delivery
-	quorumSet ds.Set[sharing.ID]
+	delivery       Delivery
+	quorumSet      ds.Set[sharing.ID]
+	maxSenderBytes int
 
-	mu       sync.Mutex
-	boxes    map[string]*mailbox
-	buffered int
-	started  bool
-	stop     context.CancelFunc
-	fatal    error
-	failed   chan struct{}
+	mu          sync.Mutex
+	accountant  BufferAccountant
+	boxes       map[string]*mailbox
+	senderCount map[sharing.ID]int
+	senderBytes map[sharing.ID]int
+	started     bool
+	stop        context.CancelFunc
+	fatal       error
+	failed      chan struct{}
 }
 
 // mailbox accumulates the messages of one correlation ID, keyed by sender.
@@ -204,8 +260,8 @@ func (c *routerCore) receiveFrom(ctx context.Context, correlationID string, from
 
 	// All outcomes are decided in the locked scan with a fixed priority —
 	// poison, then a complete set, then a latched failure, then cancellation —
-	// so a set completed before a failure or cancellation is still delivered
-	// no matter which wake-up fires first.
+	// so a set completed before a delivery failure or cancellation is still
+	// delivered no matter which wake-up fires first. Close drops every set.
 	for {
 		c.mu.Lock()
 		if box.poison != nil {
@@ -225,9 +281,14 @@ func (c *routerCore) receiveFrom(ctx context.Context, correlationID string, from
 		}
 		if complete {
 			for from := range expected.Iter() {
+				size := bufferedSize(correlationID, box.payloads[from])
+				c.senderCount[from]--
+				c.senderBytes[from] -= size
+				if c.accountant != nil {
+					c.accountant.Release(from, size)
+				}
 				delete(box.payloads, from)
 			}
-			c.buffered -= expected.Size()
 			c.mu.Unlock()
 			return received, nil
 		}
@@ -285,6 +346,15 @@ func (c *routerCore) deposit(from sharing.ID, message routerMessage) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if c.fatal != nil {
+		return false
+	}
+
+	if len(message.CorrelationID) > maxCorrelationIDLength {
+		c.failLocked(ErrInvalidArgument.WithTag(base.IdentifiableAbortPartyIDTag, from).WithMessage("correlation ID of %d bytes from sender %d exceeds %d", len(message.CorrelationID), from, maxCorrelationIDLength))
+		return false
+	}
+
 	box := c.boxFor(message.CorrelationID)
 	if existing, ok := box.payloads[from]; ok {
 		// If parties send two different messages with the same correlation ID, that's a byzantine behaviour.
@@ -294,14 +364,31 @@ func (c *routerCore) deposit(from sharing.ID, message routerMessage) bool {
 		}
 		return true
 	}
-	if c.buffered >= maxReceiveBufferSize {
-		c.failLocked(ErrReceiveBufferFull.WithMessage("receive buffer exceeded %d messages", maxReceiveBufferSize))
+	if c.senderCount[from] >= maxReceiveBufferSize {
+		c.failLocked(ErrReceiveBufferFull.WithMessage("sender %d exceeded %d buffered messages", from, maxReceiveBufferSize))
 		return false
 	}
+	size := bufferedSize(message.CorrelationID, message.Payload)
+	if c.senderBytes[from]+size > c.maxSenderBytes {
+		c.failLocked(ErrReceiveBufferFull.WithMessage("sender %d exceeded %d buffered bytes", from, c.maxSenderBytes))
+		return false
+	}
+	if c.accountant != nil {
+		if err := c.accountant.Reserve(from, size); err != nil {
+			c.failLocked(errs.Wrap(err).WithMessage("buffer accountant refused %d bytes from sender %d", size, from))
+			return false
+		}
+	}
+
 	box.payloads[from] = message.Payload
-	c.buffered++
+	c.senderCount[from]++
+	c.senderBytes[from] += size
 	box.signal()
 	return true
+}
+
+func bufferedSize(correlationID string, payload []byte) int {
+	return len(payload) + len(correlationID)
 }
 
 func (c *routerCore) boxFor(correlationID string) *mailbox {
@@ -335,6 +422,19 @@ func (c *routerCore) shutdown() {
 	c.mu.Lock()
 	stop := c.stop
 	c.failLocked(ErrRouterClosed)
+	for _, box := range c.boxes {
+		clear(box.payloads)
+	}
+	clear(c.boxes)
+	if c.accountant != nil {
+		for from, n := range c.senderBytes {
+			if n > 0 {
+				c.accountant.Release(from, n)
+			}
+		}
+	}
+	clear(c.senderCount)
+	clear(c.senderBytes)
 	c.mu.Unlock()
 	if stop != nil {
 		stop()
