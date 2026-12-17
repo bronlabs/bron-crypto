@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/k256"
+	"github.com/bronlabs/bron-crypto/pkg/base/curves/p521"
 	"github.com/bronlabs/bron-crypto/pkg/base/datastructures/hashmap"
 	"github.com/bronlabs/bron-crypto/pkg/base/prng/pcg"
 	"github.com/bronlabs/bron-crypto/pkg/commitments/intcom"
@@ -127,6 +128,21 @@ func TestDealRandomRejectsPaillierModulusBelowComponentBound(t *testing.T) {
 	_, _, err = trusted_dealer.DealRandom(curve, fourComponents, keyLen, pcg.NewRandomised())
 	require.ErrorIs(t, err, proofs.ErrValidationFailed)
 	require.Contains(t, fmt.Sprintf("%+v", err), "too small to sign with 4 share components")
+}
+
+// TestDealRandomRejectsPaillierModulusBelowP521Bound checks that the dealer
+// sizes the Paillier modulus bound by the curve order: for P-521 the proven
+// range is 1024 bits and the bound about 2^2357, so a 2048-bit modulus, ample
+// for a 256-bit curve, is rejected.
+func TestDealRandomRejectsPaillierModulusBelowP521Bound(t *testing.T) {
+	t.Parallel()
+
+	const keyLen = 2048
+	twoOfTwo, err := threshold.NewThresholdAccessStructure(2, sharing.NewOrdinalShareholderSet(2))
+	require.NoError(t, err)
+	_, _, err = trusted_dealer.DealRandom(p521.NewCurve(), twoOfTwo, keyLen, pcg.NewRandomised())
+	require.ErrorIs(t, err, proofs.ErrValidationFailed)
+	require.Contains(t, fmt.Sprintf("%+v", err), "too small to sign with 1 share components")
 }
 
 func TestDealRandomStoresNoUnqualifiedPeerMaterial(t *testing.T) {
