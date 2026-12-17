@@ -23,8 +23,8 @@ Alice (a ∈ Z_q^ℓ)                                       Bob
 g = H(sid, Alice, Bob, ℓ, ξ) ∈ Z_q^ξ                    g = H(sid, Alice, Bob, ℓ, ξ)
                    <==== ξ random OTs, one per row ====>
 Multiply: both keys k_j^0, k_j^1 of OT j                Choose: β ∈ {0,1}^ξ the choice bits,
-  α_j^c = Expand(k_j^c) ∈ Z_q^{ℓ+ρ}                       k_j the received key of OT j
-  c_i = −Σ_j g_j α^0_{j,i}                                γ_j = Expand(k_j) ∈ Z_q^{ℓ+ρ}
+  α_j^c = Expand(sid, k_j^c) ∈ Z_q^{ℓ+ρ}                  k_j the received key of OT j
+  c_i = −Σ_j g_j α^0_{j,i}                                γ_j = Expand(sid, k_j) ∈ Z_q^{ℓ+ρ}
   â <- Z_q^ρ                                              output b = ⟨g, β⟩
   ã_j = α_j^0 − α_j^1 + (a ‖ â)
   θ = transcript(…, ã) ∈ Z_q^{ℓ×ρ}
@@ -38,9 +38,9 @@ Multiply: both keys k_j^0, k_j^1 of OT j                Choose: β ∈ {0,1}^ξ 
 
 - **One OT per row.** Row $j$ is governed by the single OT $j$: its output key, a
   128-bit block from the extension and from the base OT alike, is expanded by
-  `ExpandRow` (cSHAKE256) into the ℓ + ρ field elements of the row. One choice bit
-  therefore selects the whole row by construction, which is the
-  $F_{EOTE}(Z_q^{ℓ+ρ}, ξ)$ model the DKLs23 proof assumes.
+  `ExpandRow` (cSHAKE256 customised with the session identifier) into the ℓ + ρ field
+  elements of the row. One choice bit therefore selects the whole row by
+  construction, which is the $F_{EOTE}(Z_q^{ℓ+ρ}, ξ)$ model the DKLs23 proof assumes.
 - **Gadget vector.** `DeriveGadget` computes $g$ on a standalone transcript from the
   session identifier, the two parties in their roles and ℓ, ξ: the common reference
   string of Protocol 5.2 (footnote a), fixed before any message is exchanged. No
@@ -110,6 +110,13 @@ Multiply: both keys k_j^0, k_j^1 of OT j                Choose: β ∈ {0,1}^ξ 
 - **$ρ$.** Asharov26 (Claim B.8) show that $ρ = 1$ suffices whenever
   $\log q ≥ κ + 2\log ξ$. $ρ = 2$ is kept: it costs one column of $ã$ and does not
   affect security.
+- **Row expansion shared by all sessions (reported 2026-12).** With 128-bit OT keys,
+  an `ExpandRow` that hashed the key alone gave a corrupt Bob one test of a key guess
+  that applied to every row of every session: from $ã_j$, his own row and $a_i·G$,
+  which DKLs23 signing makes public, he computes $α_{j,i}·G$ for the row he did not
+  receive, and a hit reveals $a$. The expansion is now customised with the session
+  identifier, so a guess is tested against the rows of one session only: about
+  $2^{128}/ξ$ guesses per session instead of $2^{128}/(ξ·N)$ over $N$ sessions.
 
 ## Differences from DKLs23 Protocol 5.2
 

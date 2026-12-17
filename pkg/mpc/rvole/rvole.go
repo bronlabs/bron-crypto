@@ -4,6 +4,7 @@ import (
 	"crypto/sha3"
 	"encoding/binary"
 	"io"
+	"slices"
 
 	"github.com/bronlabs/errs-go/errs"
 
@@ -63,15 +64,25 @@ func OTCount(fieldBits int) int {
 // the row of the rVOLE that OT governs. All n elements derive from the one
 // key, so a single choice bit selects the whole row by construction, which is
 // the F_EOTE(Z_q^{ℓ+ρ}, ξ) model the DKLs23 proof assumes. cSHAKE256 with
-// expandLabel as customisation absorbs the key and squeezes n wide encodings,
-// each reduced into the field without bias; the expansion is a PRG when
-// cSHAKE256 is modelled as a random oracle. The key must be uniform, at
-// least κ bits long and secret to the party that did not receive it; the
-// OTs of both instantiations already separate keys by row and branch, so no
-// further domain separation is applied.
-func ExpandRow[S algebra.PrimeFieldElement[S]](field algebra.PrimeField[S], key []byte, n int) ([]S, error) {
+// expandLabel ‖ sessionID as customisation absorbs the key and squeezes n wide
+// encodings, each reduced into the field without bias; the expansion is a PRG
+// when cSHAKE256 is modelled as a random oracle. The key must be uniform, at
+// least κ bits long and secret to the party that did not receive it.
+//
+// sessionID makes the expansion local to one session. From ã, his own row and
+// a_i·G, which DKLs23 signing makes public (a is Alice's nonce and key share),
+// Bob can compute α_{j,i}·G for the row he did not receive, which tests a
+// guess of that row's κ-bit key; without the session identifier one guess
+// would be tested against the rows of every session at once. Within a session
+// the OTs of both instantiations already separate keys by row and branch, so
+// the expansion is not separated further: one guess is still tested against
+// every row of that session, which costs log ξ bits of the key.
+func ExpandRow[S algebra.PrimeFieldElement[S]](field algebra.PrimeField[S], sessionID, key []byte, n int) ([]S, error) {
 	if field == nil {
 		return nil, ErrInvalidArgument.WithMessage("field must not be nil")
+	}
+	if len(sessionID) == 0 {
+		return nil, ErrInvalidArgument.WithMessage("session identifier must not be empty")
 	}
 	if len(key) < base.ComputationalSecurityBytesCeil {
 		return nil, ErrInvalidArgument.WithMessage("key holds %d bytes, need at least %d", len(key), base.ComputationalSecurityBytesCeil)
@@ -80,7 +91,9 @@ func ExpandRow[S algebra.PrimeFieldElement[S]](field algebra.PrimeField[S], key 
 		return nil, ErrInvalidArgument.WithMessage("row length must be positive, got %d", n)
 	}
 
-	xof := sha3.NewCSHAKE256(nil, []byte(expandLabel))
+	// cSHAKE encodes the customisation with its length, so the session
+	// identifier and the key cannot run into each other.
+	xof := sha3.NewCSHAKE256(nil, slices.Concat([]byte(expandLabel), sessionID))
 	if _, err := xof.Write(key); err != nil {
 		return nil, errs.Wrap(err).WithMessage("cannot absorb the key")
 	}

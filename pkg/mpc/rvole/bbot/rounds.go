@@ -58,9 +58,10 @@ func (bob *Bob[G, S]) Round2(r1Out *Round1P2P[G, S]) (r2Out *Round2P2P[G, S], b 
 	}
 	bob.beta = receiverOutput.Choices()
 	bob.gamma = make([][]S, bob.xi)
+	sessionID := bob.ctx.SessionID()
 	for j, key := range receiverOutput.Messages() {
 		// The whole row γ_j comes from the one key OT j delivered.
-		bob.gamma[j], err = rvole.ExpandRow(bob.suite.field, key[:], bob.suite.l+bob.rho)
+		bob.gamma[j], err = rvole.ExpandRow(bob.suite.field, sessionID[:], key[:], bob.suite.l+bob.rho)
 		if err != nil {
 			return nil, nilSE, errs.Wrap(err).WithMessage("cannot expand row %d", j)
 		}
@@ -102,10 +103,11 @@ func (alice *Alice[G, S]) Round3(r2Out *Round2P2P[G, S], a []S) (r3Out *Round3P2
 		return nil, nil, ErrValidation.WithMessage("OT sender output xi mismatch: got %d, expected %d", senderOutput.L(), alice.xi)
 	}
 	alice.alpha = make([][2][]S, alice.xi)
+	sessionID := alice.ctx.SessionID()
 	for j, keys := range senderOutput.Messages() {
 		// Both rows α_j^0, α_j^1 come from the two keys of OT j.
 		for c := range 2 {
-			alice.alpha[j][c], err = rvole.ExpandRow(alice.suite.field, keys[c][:], alice.suite.l+alice.rho)
+			alice.alpha[j][c], err = rvole.ExpandRow(alice.suite.field, sessionID[:], keys[c][:], alice.suite.l+alice.rho)
 			if err != nil {
 				return nil, nil, errs.Wrap(err).WithMessage("cannot expand row %d, branch %d", j, c)
 			}
