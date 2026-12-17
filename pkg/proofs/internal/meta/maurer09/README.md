@@ -29,7 +29,6 @@ This package is internal. Concrete protocols that build on it:
 |---|---|---|
 | Schnorr (DLOG) | $\varphi(w) = g^w$ | `proofs/dlog/schnorr` |
 | Okamoto (representation) | $\varphi(w_1, \ldots, w_m) = \prod h_i^{w_i}$ | `proofs/okamoto` |
-| Paillier nth-root | $\varphi(w) = w^N \bmod N^2$ | `proofs/paillier/nthroot` |
 
 ## API
 

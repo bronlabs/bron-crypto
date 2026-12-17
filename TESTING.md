@@ -10,12 +10,20 @@
 
 ```bash
 make test
+make test-ci
 make test-race
 make bench
 make coverage
 ```
 
 These targets build BoringSSL and inject the required CGO flags automatically.
+
+`make test-ci` is the suite CI runs: `make test` in short mode (`go test -short`).
+Short mode skips the tests guarded by `testing.Short()` and runs each property
+test with a fifth of its checks. The guarded tests are the statistical tests,
+the long Diffie-Hellman parameter generation, and, for CGGMP21 and Lindell17
+signing, the happy-path tests over dealt shards, over a two-party DKG, and on
+P-256. `make test` runs everything.
 
 ## Package-specific tests
 

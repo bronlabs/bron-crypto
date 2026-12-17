@@ -30,6 +30,12 @@ build: build-boringssl
 test: build-boringssl
 	CGO_CFLAGS="-I$(abspath ${BORINGSSL_INCLUDE})" CGO_LDFLAGS="-L$(abspath ${BORINGSSL_LIB}) -lcrypto" go test "${BRON_CRYPTO_HOME}/..."
 
+# test-ci is the suite CI runs: short mode, which leaves out the tests that
+# skip themselves under testing.Short().
+.PHONY: test-ci
+test-ci: build-boringssl
+	CGO_CFLAGS="-I$(abspath ${BORINGSSL_INCLUDE})" CGO_LDFLAGS="-L$(abspath ${BORINGSSL_LIB}) -lcrypto" go test -short "${BRON_CRYPTO_HOME}/..."
+
 .PHONY: test-race
 test-race: build-boringssl
 	CGO_CFLAGS="-I$(abspath ${BORINGSSL_INCLUDE})" CGO_LDFLAGS="-L$(abspath ${BORINGSSL_LIB}) -lcrypto" go test -race "${BRON_CRYPTO_HOME}/..."
