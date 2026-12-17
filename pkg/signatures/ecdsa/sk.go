@@ -94,3 +94,10 @@ func (sk *PrivateKey[P, B, S]) ToElliptic() (*nativeEcdsa.PrivateKey, error) {
 
 	return nativeSk, nil
 }
+
+func _[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]]() {
+	var (
+		_ signatures.ECPrivateKey[*PrivateKey[P, B, S], *PublicKey[P, B, S], P, S] = (*PrivateKey[P, B, S])(nil)
+		_ signatures.ECPublicKey[*PublicKey[P, B, S], P, S]                        = (*PublicKey[P, B, S])(nil)
+	)
+}

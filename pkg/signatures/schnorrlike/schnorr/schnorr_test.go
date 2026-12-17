@@ -2,10 +2,12 @@ package vanilla_test
 
 import (
 	"crypto/sha256"
+	"crypto/sha512"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/bronlabs/bron-crypto/pkg/base/curves/edwards448"
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/k256"
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/p256"
 	"github.com/bronlabs/bron-crypto/pkg/base/prng/pcg"
@@ -64,6 +66,40 @@ func Test_VanillaSchnorr_BasicSigning_p256(t *testing.T) {
 	require.NoError(t, err)
 	err = verifier.Verify(signature, pk, message)
 	require.NoError(t, err)
+}
+
+func Test_VanillaSchnorr_BasicSigning_edwards448(t *testing.T) {
+	t.Parallel()
+
+	message := []byte("test message for vanilla schnorr on edwards448")
+	group := edwards448.NewPrimeSubGroup()
+	scheme, err := vanilla.NewScheme(group, sha512.New, false, true, nil, pcg.NewRandomised())
+	require.NoError(t, err)
+
+	// Generate key pair
+	kg, err := scheme.Keygen()
+	require.NoError(t, err)
+	sk, pk, err := kg.Generate(pcg.NewRandomised())
+	require.NoError(t, err)
+
+	// Sign message
+	signer, err := scheme.Signer(sk)
+	require.NoError(t, err)
+	signature, err := signer.Sign(message)
+	require.NoError(t, err)
+
+	// Verify signature
+	verifier, err := scheme.Verifier()
+	require.NoError(t, err)
+	err = verifier.Verify(signature, pk, message)
+	require.NoError(t, err)
+	err = verifier.Verify(signature, pk, []byte("tampered message"))
+	require.Error(t, err)
+
+	// Serialised signature is R (57 bytes) || s (56 bytes)
+	serialised, err := scheme.Variant().SerializeSignature(signature)
+	require.NoError(t, err)
+	require.Len(t, serialised, 57+56)
 }
 
 func Test_VanillaSchnorr_InvalidSignature(t *testing.T) {

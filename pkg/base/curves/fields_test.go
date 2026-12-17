@@ -9,6 +9,7 @@ import (
 
 	"github.com/bronlabs/bron-crypto/pkg/base/ct"
 	edwards25519Impl "github.com/bronlabs/bron-crypto/pkg/base/curves/edwards25519/impl"
+	edwards448Impl "github.com/bronlabs/bron-crypto/pkg/base/curves/edwards448/impl"
 	k256Impl "github.com/bronlabs/bron-crypto/pkg/base/curves/k256/impl"
 	p256Impl "github.com/bronlabs/bron-crypto/pkg/base/curves/p256/impl"
 	bls12381Impl "github.com/bronlabs/bron-crypto/pkg/base/curves/pairable/bls12381/impl"
@@ -39,6 +40,8 @@ func Test_FieldSetBytesRejectsNonCanonical(t *testing.T) {
 		{"pasta Fq", func() fieldElement { return new(pastaImpl.Fq) }, pastaImpl.FqModulus[:], pastaImpl.FqBytes},
 		{"edwards25519 Fp", func() fieldElement { return new(edwards25519Impl.Fp) }, edwards25519Impl.FpModulus[:], edwards25519Impl.FpBytes},
 		{"edwards25519 Fq", func() fieldElement { return new(edwards25519Impl.Fq) }, edwards25519Impl.FqModulus[:], edwards25519Impl.FqBytes},
+		{"edwards448 Fp", func() fieldElement { return new(edwards448Impl.Fp) }, edwards448Impl.FpModulus[:], edwards448Impl.FpBytes},
+		{"edwards448 Fq", func() fieldElement { return new(edwards448Impl.Fq) }, edwards448Impl.FqModulus[:], edwards448Impl.FqBytes},
 	}
 
 	for _, tc := range tests {

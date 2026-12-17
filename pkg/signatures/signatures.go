@@ -10,25 +10,47 @@ import (
 type Name string
 
 type (
-	PrivateKey[SK any] base.Equatable[SK]
-	PublicKey[PK any]  interface {
-		base.Clonable[PK]
-		base.Hashable[PK]
-	}
-	AggregatablePublicKey[PK any] interface {
-		PublicKey[PK]
-		algebra.MaybeSummand[PK]
+	// PrivateKey is any signing key. It is self-referential so that a key type
+	// can only be compared with itself.
+	PrivateKey[Self PrivateKey[Self]] interface {
+		base.Equatable[Self]
 	}
 
-	Message          any
-	Signature[S any] interface {
-		base.Clonable[S]
-		base.Hashable[S]
+	// ECPrivateKey is a private key over a prime-order group: Value returns the
+	// secret scalar and PublicKey the corresponding public key.
+	ECPrivateKey[Self ECPrivateKey[Self, PK, G, S], PK ECPublicKey[PK, G, S], G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]] interface {
+		PrivateKey[Self]
+		base.Transparent[S]
+		PublicKey() PK
 	}
 
-	IncrementallyAggregatableSignature[S any] interface {
-		Signature[S]
-		algebra.MaybeSummand[S]
+	// PublicKey is any verification key.
+	PublicKey[Self PublicKey[Self]] interface {
+		base.Clonable[Self]
+		base.Hashable[Self]
+	}
+
+	// ECPublicKey is a public key over a prime-order group exposing its point.
+	ECPublicKey[Self ECPublicKey[Self, G, S], G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]] interface {
+		PublicKey[Self]
+		base.Transparent[G]
+	}
+
+	AggregatablePublicKey[Self AggregatablePublicKey[Self]] interface {
+		PublicKey[Self]
+		algebra.MaybeSummand[Self]
+	}
+
+	Message any
+
+	Signature[Self Signature[Self]] interface {
+		base.Clonable[Self]
+		base.Hashable[Self]
+	}
+
+	IncrementallyAggregatableSignature[Self IncrementallyAggregatableSignature[Self]] interface {
+		Signature[Self]
+		algebra.MaybeSummand[Self]
 	}
 )
 

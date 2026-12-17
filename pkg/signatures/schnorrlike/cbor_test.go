@@ -11,6 +11,7 @@ import (
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/pasta"
 	"github.com/bronlabs/bron-crypto/pkg/base/serde"
 	"github.com/bronlabs/bron-crypto/pkg/signatures"
+	"github.com/bronlabs/bron-crypto/pkg/signatures/schnorrlike"
 	"github.com/bronlabs/bron-crypto/pkg/signatures/schnorrlike/bip340"
 	"github.com/bronlabs/bron-crypto/pkg/signatures/schnorrlike/mina"
 )
@@ -90,6 +91,19 @@ func TestPrivateKeyCBORRejectsInvalidComponents(t *testing.T) {
 			require.True(t, errs.Is(err, tc.want), "%v", err)
 		})
 	}
+}
+
+func TestNewPrivateKeyRejectsMismatchedPublicKey(t *testing.T) {
+	t.Parallel()
+	sf := k256.NewScalarField()
+	group := k256.NewCurve()
+	publicKey, err := schnorrlike.NewPublicKey(group.ScalarBaseMul(sf.FromUint64(7)))
+	require.NoError(t, err)
+
+	_, err = schnorrlike.NewPrivateKey(sf.FromUint64(7), publicKey)
+	require.NoError(t, err)
+	_, err = schnorrlike.NewPrivateKey(sf.FromUint64(8), publicKey)
+	require.ErrorIs(t, err, signatures.ErrInvalidArgument)
 }
 
 func TestPrivateKeyCBORRejectsNull(t *testing.T) {

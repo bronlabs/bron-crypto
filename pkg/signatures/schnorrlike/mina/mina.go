@@ -48,8 +48,8 @@ var (
 	// PrivateKeySize is the size of a Mina private key (32 bytes).
 	PrivateKeySize = sf.ElementSize()
 
-	_ schnorrlike.Scheme[*Variant, *GroupElement, *Scalar, *Message, *KeyGenerator, *Signer, *Verifier]           = (*Scheme)(nil)
-	_ mpcschnorr.MPCFriendlyScheme[*Variant, *GroupElement, *Scalar, *Message, *KeyGenerator, *Signer, *Verifier] = (*Scheme)(nil)
+	_ schnorrlike.Scheme[*Variant, *PrivateKey, *GroupElement, *Scalar, *Message, *KeyGenerator, *Signer, *Verifier]           = (*Scheme)(nil)
+	_ mpcschnorr.MPCFriendlyScheme[*Variant, *PrivateKey, *GroupElement, *Scalar, *Message, *KeyGenerator, *Signer, *Verifier] = (*Scheme)(nil)
 )
 
 // NewPublicKey creates a Mina public key from a Pallas curve point.
@@ -171,7 +171,7 @@ func (s *Scheme) Signer(privateKey *PrivateKey, opts ...SignerOption) (*Signer, 
 		return nil, errs.Wrap(err).WithMessage("verifier creation failed")
 	}
 	signer := &Signer{
-		SignerTrait: schnorrlike.SignerTrait[*Variant, *GroupElement, *Scalar, *Message]{
+		SignerTrait: schnorrlike.SignerTrait[*Variant, *PrivateKey, *GroupElement, *Scalar, *Message]{
 			Sk:       privateKey,
 			V:        s.vr,
 			Verifier: verifier,
@@ -230,7 +230,7 @@ type SignerOption = signatures.SignerOption[*Signer, *Message, *Signature]
 
 // Signer produces Mina signatures.
 type Signer struct {
-	schnorrlike.SignerTrait[*Variant, *GroupElement, *Scalar, *Message]
+	schnorrlike.SignerTrait[*Variant, *PrivateKey, *GroupElement, *Scalar, *Message]
 
 	prng io.Reader
 }

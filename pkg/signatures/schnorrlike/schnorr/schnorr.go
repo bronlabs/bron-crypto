@@ -131,7 +131,7 @@ func (s *Scheme[GE, S]) Signer(privateKey *PrivateKey[GE, S], opts ...SignerOpti
 		return nil, errs.Wrap(err).WithMessage("verifier creation failed")
 	}
 	out := &Signer[GE, S]{
-		SignerTrait: schnorrlike.SignerTrait[*Variant[GE, S], GE, S, Message]{
+		SignerTrait: schnorrlike.SignerTrait[*Variant[GE, S], *PrivateKey[GE, S], GE, S, Message]{
 			Sk:       privateKey,
 			V:        s.vr,
 			Verifier: verifier,
@@ -192,7 +192,7 @@ type SignerOption[GE algebra.PrimeGroupElement[GE, S], S algebra.PrimeFieldEleme
 
 // Signer produces Schnorr signatures using random nonce generation.
 type Signer[GE algebra.PrimeGroupElement[GE, S], S algebra.PrimeFieldElement[S]] struct {
-	schnorrlike.SignerTrait[*Variant[GE, S], GE, S, Message]
+	schnorrlike.SignerTrait[*Variant[GE, S], *PrivateKey[GE, S], GE, S, Message]
 
 	prng io.Reader
 }
@@ -370,7 +370,7 @@ func (*Variant[GE, S]) CorrectPartialNonceCommitmentParity(aggregatedNonceCommit
 
 func _[GE algebra.PrimeGroupElement[GE, S], S algebra.PrimeFieldElement[S]]() {
 	var (
-		_ schnorrlike.Variant[GE, S, Message]           = (*Variant[GE, S])(nil)
-		_ mpcschnorr.MPCFriendlyVariant[GE, S, Message] = (*Variant[GE, S])(nil)
+		_ schnorrlike.Variant[*PrivateKey[GE, S], GE, S, Message] = (*Variant[GE, S])(nil)
+		_ mpcschnorr.MPCFriendlyVariant[GE, S, Message]           = (*Variant[GE, S])(nil)
 	)
 }

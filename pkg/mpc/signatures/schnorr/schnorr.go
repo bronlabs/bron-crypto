@@ -14,26 +14,38 @@ import (
 	"github.com/bronlabs/bron-crypto/pkg/signatures/schnorrlike"
 )
 
-// MPCFriendlyVariant extends schnorrlike.Variant with methods needed for MPC signing.
+// MPCFriendlyVariant extends schnorrlike.PublicVariant with methods needed for MPC signing.
 // It provides parity correction for nonces required by some Schnorr variants.
+// Threshold signing never holds a full private key, so no key type appears here.
 type MPCFriendlyVariant[GE algebra.PrimeGroupElement[GE, S], S algebra.PrimeFieldElement[S], M schnorrlike.Message] interface {
-	schnorrlike.Variant[GE, S, M]
+	schnorrlike.PublicVariant[GE, S, M]
 	CorrectPartialNonceParity(aggregatedNonceCommitment GE, nonce S) (GE, S, error)
 	CorrectPartialNonceCommitmentParity(aggregatedNonceCommitment GE, partialNonceCommitment GE) (GE, error)
+}
+
+// MPCFriendlySigningVariant is a full schnorrlike.Variant that is also MPC-friendly:
+// the variant type of a scheme usable both for single-party and threshold signing.
+type MPCFriendlySigningVariant[
+	SK signatures.ECPrivateKey[SK, *schnorrlike.PublicKey[GE, S], GE, S],
+	GE algebra.PrimeGroupElement[GE, S], S algebra.PrimeFieldElement[S], M schnorrlike.Message,
+] interface {
+	schnorrlike.Variant[SK, GE, S, M]
+	MPCFriendlyVariant[GE, S, M]
 }
 
 // MPCFriendlyScheme extends schnorrlike.Scheme with MPC signing capabilities.
 // It provides a partial signature verifier for validating individual party contributions.
 type MPCFriendlyScheme[
-	VR MPCFriendlyVariant[GE, S, M],
+	VR MPCFriendlySigningVariant[SK, GE, S, M],
+	SK signatures.ECPrivateKey[SK, *schnorrlike.PublicKey[GE, S], GE, S],
 	GE algebra.PrimeGroupElement[GE, S],
 	S algebra.PrimeFieldElement[S],
 	M schnorrlike.Message,
-	KG signatures.KeyGenerator[*schnorrlike.PrivateKey[GE, S], *schnorrlike.PublicKey[GE, S]],
-	SG schnorrlike.Signer[VR, GE, S, M],
+	KG signatures.KeyGenerator[SK, *schnorrlike.PublicKey[GE, S]],
+	SG schnorrlike.Signer[VR, SK, GE, S, M],
 	VF schnorrlike.Verifier[VR, GE, S, M],
 ] interface {
-	schnorrlike.Scheme[VR, GE, S, M, KG, SG, VF]
+	schnorrlike.Scheme[VR, SK, GE, S, M, KG, SG, VF]
 	PartialSignatureVerifier(
 		fullPublicKey *schnorrlike.PublicKey[GE, S],
 		opts ...signatures.VerifierOption[VF, *schnorrlike.PublicKey[GE, S], M, *schnorrlike.Signature[GE, S]],
