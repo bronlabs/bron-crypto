@@ -13,6 +13,7 @@ import (
 	"github.com/bronlabs/bron-crypto/pkg/base/algebra"
 	"github.com/bronlabs/bron-crypto/pkg/base/curves"
 	"github.com/bronlabs/bron-crypto/pkg/base/curves/k256"
+	"github.com/bronlabs/bron-crypto/pkg/base/curves/p521"
 	"github.com/bronlabs/bron-crypto/pkg/base/datastructures/hashmap"
 	"github.com/bronlabs/bron-crypto/pkg/base/datastructures/hashset"
 	"github.com/bronlabs/bron-crypto/pkg/base/prng/pcg"
@@ -50,6 +51,12 @@ func Test_HappyPath(t *testing.T) {
 					t.Run("secp256k1", func(t *testing.T) {
 						t.Parallel()
 						suite, err := ecdsa.NewSuite(k256.NewCurve(), hashFunc)
+						require.NoError(t, err)
+						testHappyPath(t, suite, as)
+					})
+					t.Run("P521", func(t *testing.T) {
+						t.Parallel()
+						suite, err := ecdsa.NewSuite(p521.NewCurve(), hashFunc)
 						require.NoError(t, err)
 						testHappyPath(t, suite, as)
 					})

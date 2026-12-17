@@ -12,23 +12,28 @@ import (
 )
 
 const (
-	{{ .TypeName -}}Limbs     = {{ .Limbs }}
-	{{ .TypeName -}}SatLimbs  = {{ .TypeName -}}Limbs + 1
-	{{ .TypeName -}}Bits      = {{ .BitLen }}
-	{{ .TypeName -}}Bytes     = 8 * ((({{ .TypeName -}}Bits - 1) / 64) + 1)
-	{{ .TypeName -}}WideBytes = 2 * {{ .TypeName -}}Bytes
-	{{ .TypeName -}}DivSteps  = ((49 * {{ .TypeName -}}Bits) + 57) / 17
-	{{ .TypeName -}}E         = {{ .E }}
+	{{ .TypeName -}}Limbs          = {{ .Limbs }}
+	{{ .TypeName -}}SatLimbs       = {{ .TypeName -}}Limbs + 1
+	{{ .TypeName -}}Bits           = {{ .BitLen }}
+	{{ .TypeName -}}Bytes          = ({{ .TypeName -}}Bits + 7) / 8
+	{{ .TypeName -}}WideBytes      = 2 * {{ .TypeName -}}Bytes
+	{{ .TypeName -}}WideChunkBytes = {{ .TypeName -}}Bytes - 1
+	{{ .TypeName -}}WideChunks     = ({{ .TypeName -}}WideBytes + {{ .TypeName -}}WideChunkBytes - 1) / {{ .TypeName -}}WideChunkBytes
+	{{ .TypeName -}}DivSteps       = ((49 * {{ .TypeName -}}Bits) + 57) / 17
+	{{ .TypeName -}}E              = {{ .E }}
 )
 
 var (
 	{{ .TypeName -}}ProgenitorExp = [...]byte{ {{- .ProgenitorExponent -}} }
 	{{ .TypeName -}}Modulus       = [...]byte{ {{- .Modulus -}} }
 	{{ .TypeName -}}RootOfUnity   {{ .TypeName }}
+	// {{ .TypeName -}}WideChunkWeight is 2^(8*{{ .TypeName -}}WideChunkBytes) mod p, the weight of one chunk in SetBytesWide.
+	{{ .TypeName -}}WideChunkWeight {{ .TypeName }}
 )
 
 func init() {
 	{{ .TypeName -}}RootOfUnity.MustSetHex("{{- .RootOfUnity -}}")
+	{{ .TypeName -}}WideChunkWeight.MustSetHex("{{- .WideChunkWeight -}}")
 }
 
 type {{ .TypeName }} struct {
@@ -80,23 +85,33 @@ func (f *{{- .TypeName }}) SetBytes(data []byte) (ok ct.Bool) {
 	return lt
 }
 
+// SetBytesWide reduces a little-endian integer of at most {{ .TypeName -}}WideBytes bytes.
+//
+// The input is split into chunks of {{ .TypeName -}}WideChunkBytes bytes and evaluated by
+// Horner's rule. Every chunk is below 2^({{ .TypeName -}}Bits-1) < p, so it stays within
+// the input bounds the fiat functions are proven for.
 func (f *{{- .TypeName }}) SetBytesWide(data []byte) (ok ct.Bool) {
 	if len(data) > {{ .TypeName -}}WideBytes {
 		return 0
 	}
 
-	var wideData [{{ .TypeName -}}WideBytes]uint8
+	var wideData [{{ .TypeName -}}WideChunks * {{ .TypeName -}}WideChunkBytes]uint8
 	copy(wideData[:], data)
 
-	var d1, d0 [{{ .TypeName -}}Limbs]uint64
-	{{ .FiatPrefix -}}FromBytes(&d0, (*[{{ .TypeName -}}Bytes]uint8)(wideData[:{{ .TypeName -}}Bytes]))
-	{{ .FiatPrefix -}}FromBytes(&d1, (*[{{ .TypeName -}}Bytes]uint8)(wideData[{{ .TypeName -}}Bytes:]))
+	var acc {{ .TypeName }}
+	for i := {{ .TypeName -}}WideChunks - 1; i >= 0; i-- {
+		var chunkBytes [{{ .TypeName -}}Bytes]uint8
+		copy(chunkBytes[:], wideData[i*{{ .TypeName -}}WideChunkBytes:(i+1)*{{ .TypeName -}}WideChunkBytes])
 
-	// d0*r2 + d1*r3
-	{{ .FiatPrefix -}}ToMontgomery((*{{- .FiatPrefix -}}MontgomeryDomainFieldElement)(&d0), (*{{- .FiatPrefix -}}NonMontgomeryDomainFieldElement)(&d0))
-	{{ .FiatPrefix -}}ToMontgomery((*{{- .FiatPrefix -}}MontgomeryDomainFieldElement)(&d1), (*{{- .FiatPrefix -}}NonMontgomeryDomainFieldElement)(&d1))
-	{{ .FiatPrefix -}}ToMontgomery((*{{- .FiatPrefix -}}MontgomeryDomainFieldElement)(&d1), (*{{- .FiatPrefix -}}NonMontgomeryDomainFieldElement)(&d1))
-	{{ .FiatPrefix -}}Add(&f.{{- .FiatPrefix -}}MontgomeryDomainFieldElement, (*{{- .FiatPrefix -}}MontgomeryDomainFieldElement)(&d0), (*{{- .FiatPrefix -}}MontgomeryDomainFieldElement)(&d1))
+		var nonMonty {{ .FiatPrefix -}}NonMontgomeryDomainFieldElement
+		var chunk {{ .TypeName }}
+		{{ .FiatPrefix -}}FromBytes((*[{{ .TypeName -}}Limbs]uint64)(&nonMonty), &chunkBytes)
+		{{ .FiatPrefix -}}ToMontgomery(&chunk.{{- .FiatPrefix -}}MontgomeryDomainFieldElement, &nonMonty)
+
+		acc.Mul(&acc, &{{ .TypeName -}}WideChunkWeight)
+		acc.Add(&acc, &chunk)
+	}
+	f.Set(&acc)
 	return 1
 }
 
@@ -260,7 +275,5 @@ func (f *{{- .TypeName }}) String() string {
 }
 
 func (f *{{- .TypeName }}) GoString() string {
-	fBytes := f.Bytes()
-	slices.Reverse(fBytes)
-	return "0x" + hex.EncodeToString(f.Bytes())
+	return "0x" + f.Hex()
 }
